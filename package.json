@@ -3,10 +3,13 @@
   "version": "1.0.0",
   "private": true,
   "scripts": {
-    "test": "tsc -p tests/tsconfig.json && node --test \".test-build/tests/*.test.js\"",
-    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tests/tsconfig.json && tsc --noEmit -p apps/web/tsconfig.json",
+    "dev": "next dev apps/web",
     "dev:web": "next dev apps/web",
-    "build:web": "next build apps/web"
+    "build": "eve build && next build apps/web",
+    "build:web": "next build apps/web",
+    "start": "next start apps/web",
+    "test": "tsc -p tests/tsconfig.json && node --test \".test-build/tests/*.test.js\"",
+    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tests/tsconfig.json && tsc --noEmit -p apps/web/tsconfig.json"
   },
   "keywords": [],
   "author": "",

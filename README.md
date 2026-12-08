@@ -224,8 +224,9 @@ rather than extract — run on the **reasoning** model. The other four run on th
 ### Requirements
 
 - **Node.js 22.13 or newer** — `node:sqlite` is used for storage and needs
-  22.13+ to be available without a flag. Verified running on 22.16.0. Node 24+
-  is worth having anyway, because eve's own CLI requires it.
+  22.13+ to be available without a flag. Verified running on 22.16.0. The
+  production build (`npm run build`) needs **Node 24+**, because eve's own CLI
+  refuses to run below it; development mode does not.
 - An **AIsa** API key — <https://aisa.one>
 - A **MiniMax** API key — <https://platform.minimax.io>
 
@@ -256,12 +257,24 @@ no secret is committed, and no secret is read in the browser.
 ### Run
 
 ```bash
-npm run dev:web
+npm run dev
 ```
 
 `eve/next` starts the agent alongside the Next.js server and proxies
 `/eve/v1/*` to it. Open <http://localhost:3000>, paste a product link, and
 press **Research**.
+
+### Run it as a production build
+
+```bash
+npm run build     # eve build && next build
+npm start         # serves the build, agent included
+```
+
+The production path needs **Node.js 24 or newer**, because it runs eve's own
+CLI to build the agent (`eve build` writes `.output/server/index.mjs`, which
+`next start` then serves). Development mode runs on Node 22.13+ and needs no
+eve CLI at all — `eve/next` starts the agent in-process.
 
 ---
 
@@ -294,8 +307,9 @@ over the file.
 ## Running it
 
 ```bash
-npm run dev:web      # Next.js + the eve agent service
-npm run build:web    # production build
+npm run dev          # Next.js + the eve agent service
+npm run build        # production build (Node 24+ — it runs eve's CLI)
+npm start            # serve the production build
 npm test             # the test suite
 npm run typecheck    # all three TypeScript projects
 ```
