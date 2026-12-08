@@ -30,6 +30,30 @@ export function spentByRun(runId: string): number {
   return row?.total ?? 0;
 }
 
+/** Credits spent by one research run — what the user is actually charged. */
+export function creditsByRun(runId: string): number {
+  const row = db()
+    .prepare(`SELECT COALESCE(SUM(credits), 0) AS total FROM aisa_calls WHERE run_id = ?`)
+    .get(runId) as { total?: number } | undefined;
+  return row?.total ?? 0;
+}
+
+/** Credits spent since midnight UTC. */
+export function creditsToday(): number {
+  const row = db()
+    .prepare(`SELECT COALESCE(SUM(credits), 0) AS total FROM aisa_calls WHERE ts >= ?`)
+    .get(`${dayKey()}T00:00:00.000Z`) as { total?: number } | undefined;
+  return row?.total ?? 0;
+}
+
+/** How many paid calls one research run made. */
+export function callsByRun(runId: string): number {
+  const row = db()
+    .prepare(`SELECT COUNT(*) AS total FROM aisa_calls WHERE run_id = ?`)
+    .get(runId) as { total?: number } | undefined;
+  return row?.total ?? 0;
+}
+
 export class SpendLimitError extends Error {
   constructor(message: string) {
     super(message);
@@ -78,11 +102,12 @@ export function assertRunWithinBudget(runId: string | null | undefined): void {
 export function recordCall(
   endpoint: string,
   costUsd: number,
+  credits = 0,
   runId?: string | null,
 ): void {
   db()
     .prepare(
-      `INSERT INTO aisa_calls (run_id, endpoint, cost_usd, ts) VALUES (?, ?, ?, ?)`,
+      `INSERT INTO aisa_calls (run_id, endpoint, cost_usd, credits, ts) VALUES (?, ?, ?, ?, ?)`,
     )
-    .run(runId ?? null, endpoint, costUsd, new Date().toISOString());
+    .run(runId ?? null, endpoint, costUsd, credits, new Date().toISOString());
 }

@@ -14,5 +14,7 @@ export default defineAgent({
     "Finds alternative products that solve the same job, with the trade-off each one involves.",
   model: minimaxFast,
   modelContextWindowTokens: MINIMAX_CONTEXT_WINDOW_TOKENS,
+  // A low reasoning effort keeps the turn short enough for the run's window.
+  reasoning: "low",
   tool: false,
 });

@@ -14,5 +14,8 @@ export default defineAgent({
     "Checks marketing claims against independent measurements, without treating different test conditions as contradictions.",
   model: minimaxReasoning,
   modelContextWindowTokens: MINIMAX_CONTEXT_WINDOW_TOKENS,
+  // See the Decision Agent: a low reasoning effort is what keeps the turn
+  // short enough for the run's window.
+  reasoning: "low",
   tool: false,
 });

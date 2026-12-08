@@ -5,6 +5,14 @@
  * catalogue, and returns the sources with the catalogue id the agent should
  * cite. An agent can only cite an id that came from one of these functions,
  * which is what makes the final citation check possible.
+ *
+ * Every primitive goes through the run's budget first (see ./budget.ts):
+ *
+ *  - a lookup that the budget refuses is not sent at all — nothing is
+ *    fetched, nothing is charged — and the agent is told plainly that its
+ *    window is closed, so it writes up what it already has;
+ *  - a page or a query that has already been paid for is served from the
+ *    run's cache, so the same source is never bought twice.
  */
 
 import {
@@ -21,10 +29,26 @@ import {
   type RedditPost,
   type YouTubeVideo,
 } from "./aisa.js";
+import { allowCall, cacheGet, cacheSet, turnLookupsLeft } from "./budget.js";
 import { recordEvent } from "./db.js";
 import { registerSource, type CatalogSource } from "./sources.js";
 import type { SourceKind } from "./evidence.js";
 import { validateProductUrl } from "./url-guard.js";
+import type { ResearchContext } from "./run-context.js";
+
+export type { ResearchContext };
+
+/**
+ * What a tool says when the budget is closed.
+ *
+ * It is a normal result, not an error: the agent reads it, stops looking,
+ * and reports what it has.
+ */
+export type BudgetRefusal = {
+  exhausted: true;
+  reason: string;
+  lookupsLeft: number;
+};
 
 export type SourceRef = {
   /** Catalogue id — the only citation form the orchestrator accepts. */
@@ -55,6 +79,7 @@ const KNOWN_SITES: Record<string, string> = {
   "apple.com": "Apple",
   "samsung.com": "Samsung",
   "dell.com": "Dell",
+  "hp.com": "HP",
   "lenovo.com": "Lenovo",
   "store.google.com": "Google Store",
   "bose.com": "Bose",
@@ -132,6 +157,27 @@ function note(runId: string | null | undefined, label: string, detail?: string):
   }
 }
 
+/**
+ * Ask the budget for permission to make one paid lookup.
+ *
+ * Returns the refusal to hand back to the model when the window is closed.
+ */
+function permit(ctx: ResearchContext): { refused?: BudgetRefusal } {
+  if (!ctx.runId) return {};
+
+  const decision = allowCall(ctx.runId, ctx.turnId);
+  if (decision.allowed) return {};
+
+  note(ctx.runId, "Lookups used up", decision.reason);
+  return {
+    refused: {
+      exhausted: true,
+      reason: decision.reason,
+      lookupsLeft: turnLookupsLeft(ctx.runId, ctx.turnId),
+    },
+  };
+}
+
 /* -------------------------------------------------------------------------- */
 /* Primitives                                                                  */
 /* -------------------------------------------------------------------------- */
@@ -147,19 +193,79 @@ export type ScrapeOutcome = {
 
 const PAGE_CHAR_LIMIT = 9_000;
 
+/** A Reddit thread, whether it was read through the API or scraped. */
+function isRedditThread(url: string): boolean {
+  return /(^|\.)reddit\.com$/i.test(safeHost(url)) && /\/comments\//i.test(url);
+}
+
+function safeHost(url: string): string {
+  try {
+    return new URL(url).hostname.toLowerCase();
+  } catch {
+    return "";
+  }
+}
+
 /**
  * Read one page and record it as a source.
  *
  * The URL is validated first: a page that resolves to internal
  * infrastructure is refused rather than forwarded to a scraper.
+ *
+ * A Reddit thread is read through Reddit's own API instead of being
+ * scraped — the same discussion for one call, with the comments attached.
  */
 export async function readPage(
   url: string,
   kind: SourceKind,
-  runId?: string | null,
-): Promise<ScrapeOutcome> {
+  ctx: ResearchContext,
+): Promise<ScrapeOutcome | BudgetRefusal> {
   const validation = validateProductUrl(url);
   if (!validation.ok) throw new Error(validation.reason);
+
+  const runId = ctx.runId;
+
+  // A Reddit thread is not a page: it is a discussion, and Reddit's API
+  // returns it with its comments attached.
+  if (isRedditThread(validation.normalized)) {
+    const thread = await readRedditThread(validation.normalized, ctx, null);
+    if ("exhausted" in thread) return thread;
+
+    const body = [
+      thread.thread.title ?? "Reddit thread",
+      "",
+      thread.thread.body,
+      "",
+      ...thread.comments.map(
+        (comment) => `${comment.author ?? "someone"}: ${comment.body}`,
+      ),
+    ].join("\n");
+
+    return {
+      url: validation.normalized,
+      title: thread.thread.title,
+      content: body.slice(0, PAGE_CHAR_LIMIT),
+      truncated: body.length > PAGE_CHAR_LIMIT,
+      source: thread.comments[0]?.source ?? {
+        ref: "none",
+        url: validation.normalized,
+        title: thread.thread.title ?? "Reddit thread",
+        site: "Reddit",
+        kind: "forum",
+        retrievedAt: new Date().toISOString(),
+      },
+    };
+  }
+
+  const cacheKey = `page:${validation.normalized}`;
+  const cached = cacheGet<ScrapeOutcome>(runId, cacheKey);
+  if (cached) {
+    note(runId, "Read a page", `${validation.normalized} (already read)`);
+    return cached;
+  }
+
+  const { refused } = permit(ctx);
+  if (refused) return refused;
 
   note(runId, "Read a page", validation.normalized);
 
@@ -175,13 +281,16 @@ export async function readPage(
     tool: "firecrawl.scrape",
   }, runId);
 
-  return {
+  const outcome: ScrapeOutcome = {
     url: page.url,
     title: page.title,
     content,
     truncated: page.markdown.length > PAGE_CHAR_LIMIT,
     source: toRef(source),
   };
+
+  cacheSet(runId, cacheKey, outcome);
+  return outcome;
 }
 
 /** Search the web and record every hit as a source. */
@@ -189,8 +298,20 @@ export async function searchWeb(
   query: string,
   limit = 8,
   kind: SourceKind = "review",
-  runId?: string | null,
-): Promise<{ query: string; hits: SourceRef[] }> {
+  ctx: ResearchContext,
+): Promise<{ query: string; hits: SourceRef[] } | BudgetRefusal> {
+  const runId = ctx.runId;
+
+  const cacheKey = `search:${query}:${limit}`;
+  const cached = cacheGet<{ query: string; hits: SourceRef[] }>(runId, cacheKey);
+  if (cached) {
+    note(runId, "Searched the web", `${query} (already searched)`);
+    return cached;
+  }
+
+  const { refused } = permit(ctx);
+  if (refused) return refused;
+
   note(runId, "Searched the web", query);
 
   const results = await webSearch(query, limit, runId);
@@ -209,20 +330,39 @@ export async function searchWeb(
       return toRef(source);
     });
 
-  return { query, hits };
+  const outcome = { query, hits };
+  cacheSet(runId, cacheKey, outcome);
+  return outcome;
 }
 
 /** Find Reddit threads about a product. */
 export async function findRedditPosts(
   query: string,
   limit = 12,
-  runId?: string | null,
-): Promise<{ query: string; posts: (RedditPost & { source: SourceRef })[] }> {
+  ctx: ResearchContext,
+): Promise<
+  { query: string; posts: (RedditPost & { source: SourceRef })[] } | BudgetRefusal
+> {
+  const runId = ctx.runId;
+
+  const cacheKey = `reddit:${query}:${limit}`;
+  const cached = cacheGet<{
+    query: string;
+    posts: (RedditPost & { source: SourceRef })[];
+  }>(runId, cacheKey);
+  if (cached) {
+    note(runId, "Searched Reddit", `${query} (already searched)`);
+    return cached;
+  }
+
+  const { refused } = permit(ctx);
+  if (refused) return refused;
+
   note(runId, "Searched Reddit", query);
 
   const posts = await redditSearch(query, { limit }, runId);
 
-  return {
+  const outcome = {
     query,
     posts: posts.map((post) => {
       const source = registerSource({
@@ -236,23 +376,44 @@ export async function findRedditPosts(
       return { ...post, source: toRef(source) };
     }),
   };
+
+  cacheSet(runId, cacheKey, outcome);
+  return outcome;
 }
 
 /**
  * Read the discussion on one Reddit thread.
  *
- * The endpoint returns the post alongside its comments, so the thread's own
+ * The endpoint returns the post alongside the comments, so the thread's own
  * title and opening text are authoritative here. The title passed by the
  * caller is only a fallback for when the response omits the post.
  */
 export async function readRedditThread(
   url: string,
-  runId?: string | null,
+  ctx: ResearchContext,
   title?: string | null,
-): Promise<{
-  thread: { url: string; title: string | null; body: string };
-  comments: (RedditComment & { source: SourceRef })[];
-}> {
+): Promise<
+  | {
+      thread: { url: string; title: string | null; body: string };
+      comments: (RedditComment & { source: SourceRef })[];
+    }
+  | BudgetRefusal
+> {
+  const runId = ctx.runId;
+
+  const cacheKey = `redditc:${url}`;
+  const cached = cacheGet<{
+    thread: { url: string; title: string | null; body: string };
+    comments: (RedditComment & { source: SourceRef })[];
+  }>(runId, cacheKey);
+  if (cached) {
+    note(runId, "Read a Reddit thread", `${url} (already read)`);
+    return cached;
+  }
+
+  const { refused } = permit(ctx);
+  if (refused) return refused;
+
   note(runId, "Read a Reddit thread", url);
 
   const { post, comments } = await redditComments(url, runId);
@@ -277,22 +438,42 @@ export async function readRedditThread(
     };
   });
 
-  return {
+  const outcome = {
     thread: { url, title: threadTitle, body: threadBody },
     comments: commentsWithSources,
   };
+
+  cacheSet(runId, cacheKey, outcome);
+  return outcome;
 }
 
 /** Find YouTube reviews and tests. */
 export async function findVideos(
   query: string,
-  runId?: string | null,
-): Promise<{ query: string; videos: (YouTubeVideo & { source: SourceRef })[] }> {
+  ctx: ResearchContext,
+): Promise<
+  { query: string; videos: (YouTubeVideo & { source: SourceRef })[] } | BudgetRefusal
+> {
+  const runId = ctx.runId;
+
+  const cacheKey = `yt:${query}`;
+  const cached = cacheGet<{
+    query: string;
+    videos: (YouTubeVideo & { source: SourceRef })[];
+  }>(runId, cacheKey);
+  if (cached) {
+    note(runId, "Searched YouTube", `${query} (already searched)`);
+    return cached;
+  }
+
+  const { refused } = permit(ctx);
+  if (refused) return refused;
+
   note(runId, "Searched YouTube", query);
 
   const videos = await youtubeSearch(query, {}, runId);
 
-  return {
+  const outcome = {
     query,
     videos: videos
       .filter((video) => Boolean(video.url))
@@ -310,18 +491,38 @@ export async function findVideos(
         ),
       })),
   };
+
+  cacheSet(runId, cacheKey, outcome);
+  return outcome;
 }
 
 /** Find live eBay listings for a product. */
 export async function findListings(
   query: string,
-  runId?: string | null,
-): Promise<{ query: string; listings: (EbayListing & { source: SourceRef })[] }> {
+  ctx: ResearchContext,
+): Promise<
+  { query: string; listings: (EbayListing & { source: SourceRef })[] } | BudgetRefusal
+> {
+  const runId = ctx.runId;
+
+  const cacheKey = `ebay:${query}`;
+  const cached = cacheGet<{
+    query: string;
+    listings: (EbayListing & { source: SourceRef })[];
+  }>(runId, cacheKey);
+  if (cached) {
+    note(runId, "Searched eBay", `${query} (already searched)`);
+    return cached;
+  }
+
+  const { refused } = permit(ctx);
+  if (refused) return refused;
+
   note(runId, "Searched eBay", query);
 
   const listings = await ebaySearch(query, {}, runId);
 
-  return {
+  const outcome = {
     query,
     listings: listings
       .filter((listing) => Boolean(listing.url))
@@ -340,6 +541,9 @@ export async function findListings(
         ),
       })),
   };
+
+  cacheSet(runId, cacheKey, outcome);
+  return outcome;
 }
 
 /** Search with page content included — useful for long-form reviews. */
@@ -347,13 +551,30 @@ export async function searchWithContent(
   query: string,
   count = 8,
   kind: SourceKind = "review",
-  runId?: string | null,
-): Promise<{ query: string; hits: (FullTextHit & { source: SourceRef })[] }> {
+  ctx: ResearchContext,
+): Promise<
+  { query: string; hits: (FullTextHit & { source: SourceRef })[] } | BudgetRefusal
+> {
+  const runId = ctx.runId;
+
+  const cacheKey = `full:${query}:${count}`;
+  const cached = cacheGet<{
+    query: string;
+    hits: (FullTextHit & { source: SourceRef })[];
+  }>(runId, cacheKey);
+  if (cached) {
+    note(runId, "Searched with page text", `${query} (already searched)`);
+    return cached;
+  }
+
+  const { refused } = permit(ctx);
+  if (refused) return refused;
+
   note(runId, "Searched with page text", query);
 
   const hits = await fullTextSearch(query, count, runId);
 
-  return {
+  const outcome = {
     query,
     hits: hits
       .filter((hit) => Boolean(hit.url))
@@ -372,4 +593,7 @@ export async function searchWithContent(
         ),
       })),
   };
+
+  cacheSet(runId, cacheKey, outcome);
+  return outcome;
 }

@@ -2,7 +2,7 @@ import { defineTool } from "eve/tools";
 import { z } from "zod";
 
 import { findRedditPosts } from "../../../../lib/research-tools";
-import { runIdFromContext } from "../../../../lib/run-context";
+import { researchContextFrom } from "../../../../lib/run-context";
 
 /** Forum threads, where owners often complain more freely than on a retailer. */
 export default defineTool({
@@ -21,6 +21,6 @@ export default defineTool({
       .describe("How many threads to return (default 12)."),
   }),
   execute: async ({ query, limit }, ctx) => {
-    return await findRedditPosts(query, limit ?? 12, runIdFromContext(ctx));
+    return await findRedditPosts(query, limit ?? 12, researchContextFrom(ctx));
   },
 });

@@ -21,6 +21,8 @@
 import { defineWorkflowTool, type WorkflowToolContext } from "eve/tools";
 import { z } from "zod";
 
+import { beginPhase, beginRun, turnRemainingMs } from "../../lib/budget.js";
+import { env } from "../../lib/env.js";
 import {
   alternativesSchema,
   finalReportSchema,
@@ -37,7 +39,7 @@ import {
   type ReviewAnalysis,
 } from "../../lib/schemas.js";
 import { completeRun, failRun, getRun, recordEvent } from "../../lib/db.js";
-import { spentByRun } from "../../lib/spend.js";
+import { spentByRun, callsByRun, creditsByRun } from "../../lib/spend.js";
 import {
   collectSourceIds,
   emptyAlternatives,
@@ -70,6 +72,20 @@ export default defineWorkflowTool({
       const target = await loadTarget(runId, productUrl);
       const url = target.url;
 
+      // The clock starts when the reader submitted the link, so the whole
+      // run is inside the promise the interface makes.
+      const startedAt = Date.parse(target.startedAt ?? "") || Date.now();
+      beginRun(runId, startedAt, env.researchRunBudgetMs);
+
+      // Every phase runs against a clock and a call allowance, so the run
+      // always finishes inside the time the interface promises and never
+      // spends more credit than it was given.
+      beginPhase(runId, "identifying", {
+        windowMs: env.researchIdentifyBudgetMs,
+        maxCalls: Math.ceil(env.researchMaxCallsPerRun * 0.3),
+        answerMs: env.researchAnswerMs,
+      });
+
       yield { stage: "identifying", message: "Identifying the exact product and variant" };
       await note(runId, "agent", "Product Detective started");
 
@@ -78,6 +94,7 @@ export default defineWorkflowTool({
         "product-detective",
         productDetectiveMessage(url),
         productIdentitySchema,
+        runId,
       );
       const identity = identityResult.data ?? unknownIdentity(url, identityResult.error);
       await note(
@@ -92,17 +109,27 @@ export default defineWorkflowTool({
         message: "Comparing prices, reading reviews and checking the claims",
       };
 
-      // These four do not depend on each other, so they run at the same time.
+      // These four do not depend on each other, so they run at the same time
+      // — and they share one window and one call allowance, because they
+      // share one phase. The decision's share of the run is reserved here, so
+      // a slow research phase still leaves time for a recommendation.
+      beginPhase(runId, "researching", {
+        windowMs: env.researchParallelBudgetMs,
+        maxCalls: Math.ceil(env.researchMaxCallsPerRun * 0.75),
+        answerMs: env.researchAnswerMs,
+        reservedMs: env.researchDecideReserveMs,
+      });
+
       await note(runId, "agent", "Price Hunter started");
       await note(runId, "agent", "Review Investigator started");
       await note(runId, "agent", "Reality Checker started");
       await note(runId, "agent", "Alternative Finder started");
 
       const [pricesResult, reviewsResult, realityResult, alternativesResult] = await Promise.all([
-        askAgent(ctx, "price-hunter", priceHunterMessage(url, identity), priceComparisonSchema),
-        askAgent(ctx, "review-investigator", reviewMessage(url, identity), reviewAnalysisSchema),
-        askAgent(ctx, "reality-checker", realityMessage(url, identity), realityCheckSchema),
-        askAgent(ctx, "alternative-finder", alternativesMessage(url, identity), alternativesSchema),
+        askAgent(ctx, "price-hunter", priceHunterMessage(url, identity), priceComparisonSchema, runId),
+        askAgent(ctx, "review-investigator", reviewMessage(url, identity), reviewAnalysisSchema, runId),
+        askAgent(ctx, "reality-checker", realityMessage(url, identity), realityCheckSchema, runId),
+        askAgent(ctx, "alternative-finder", alternativesMessage(url, identity), alternativesSchema, runId),
       ]);
 
       const prices: PriceComparison =
@@ -127,6 +154,16 @@ export default defineWorkflowTool({
 
       yield { stage: "deciding", message: "Turning the findings into a recommendation" };
 
+      // The Decision Agent makes no paid lookups: it reads what the other
+      // agents found and reasons about it. Its whole phase is the time its
+      // answer may take.
+      beginPhase(runId, "deciding", {
+        windowMs: 0,
+        maxCalls: 0,
+        answerMs: env.researchDecideBudgetMs,
+        tailMs: 0,
+      });
+
       await note(runId, "agent", "Decision Agent started");
 
       const citedIds = collectSourceIds({
@@ -146,6 +183,7 @@ export default defineWorkflowTool({
         "decision-agent",
         decisionMessage(url, identity, prices, reviews, reality, alternatives, evidence.digest),
         finalReportSchema,
+        runId,
       );
       const decision: FinalReport =
         decisionResult.data ??
@@ -166,6 +204,8 @@ export default defineWorkflowTool({
         sources: [],
         completedAt: await nowIso(),
         costUsd: 0,
+        lookups: 0,
+        credits: 0,
       };
 
       const outcome = await finalize(runId, report);
@@ -210,36 +250,113 @@ async function askAgent<T>(
   name: string,
   message: string,
   schema: z.ZodType<T>,
+  runId?: string | null,
 ): Promise<{ data: T | null; error: string | null }> {
-  const structured = await ctx.agent(name).send(message, {
-    outputSchema: schema,
-    signal: ctx.abortSignal,
-  });
-  const first = await structured.result();
+  const first = await sendTurn(ctx, name, message, schema, runId);
+
+  if (first.status === "cancelled") {
+    return { data: null, error: "The agent's turn ran out of time." };
+  }
+  if (first.status === "no-time") {
+    return { data: null, error: "There was no time left to ask the agent." };
+  }
 
   if (first.status === "completed") {
     const parsed = extractStructured(first.data, first.reply, schema);
     if (parsed) return { data: parsed, error: null };
-  } else if (first.status === "cancelled") {
-    return { data: null, error: "The agent's turn was cancelled." };
   }
 
-  const plain = await ctx.agent(name).send(`${message}\n${JSON_ONLY}`, {
-    signal: ctx.abortSignal,
-  });
-  const second = await plain.result();
+  // A second turn costs another model call and another slice of the
+  // window. It is only worth it while there is time left for it.
+  if (runId && turnRemainingMs(runId) < 15_000) {
+    return {
+      data: null,
+      error: "The agent did not return a result in the expected shape, and there was no time left to ask again.",
+    };
+  }
+
+  const second = await sendTurn(ctx, name, `${message}\n${JSON_ONLY}`, null, runId);
 
   if (second.status === "cancelled") {
-    return { data: null, error: "The agent's turn was cancelled." };
+    return { data: null, error: "The agent's turn ran out of time." };
+  }
+  if (second.status === "no-time") {
+    return { data: null, error: "There was no time left to ask the agent again." };
   }
   if (second.status === "failed") {
-    return { data: null, error: second.error?.message ?? "The agent failed." };
+    return { data: null, error: second.error };
   }
 
   const parsed = extractStructured(second.data, second.reply, schema);
   return parsed
     ? { data: parsed, error: null }
     : { data: null, error: "The agent did not return a result in the expected shape." };
+}
+
+type TurnOutcome =
+  | { status: "completed"; data: unknown; reply: string | undefined }
+  | { status: "cancelled" }
+  | { status: "failed"; error: string }
+  | { status: "no-time" };
+
+/**
+ * Send one message to an agent and wait for the turn, with the turn cut short
+ * when the run's window closes.
+ *
+ * The turn is aborted with its own signal — never the caller's, so the run
+ * itself is not cancelled — and the turn still reports when it is aborted: it
+ * comes back as cancelled, and the caller records a gap rather than waiting
+ * for a model that has stopped answering.
+ */
+async function sendTurn(
+  ctx: WorkflowToolContext,
+  name: string,
+  message: string,
+  schema: z.ZodType<unknown> | null,
+  runId: string | null | undefined,
+): Promise<TurnOutcome> {
+  // The turn may take what is left of the phase, less a moment to write the
+  // result down. The phase's turn deadline sits a grace period after its
+  // lookup window, so an agent that has been told to stop looking still has
+  // time to answer.
+  const left = runId ? turnRemainingMs(runId) : Number.POSITIVE_INFINITY;
+  const timeoutMs = Number.isFinite(left) ? left - 1_500 : 0;
+  if (timeoutMs <= 0) return { status: "no-time" };
+
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+
+  if (ctx.abortSignal.aborted) {
+    controller.abort();
+  } else {
+    ctx.abortSignal.addEventListener("abort", abort, { once: true });
+  }
+
+  const timer = setTimeout(abort, timeoutMs);
+
+  try {
+    const response = schema
+      ? await ctx.agent(name).send(message, {
+          outputSchema: schema,
+          signal: controller.signal,
+        })
+      : await ctx.agent(name).send(message, { signal: controller.signal });
+
+    const result = await response.result();
+
+    if (result.status === "completed") {
+      return { status: "completed", data: result.data, reply: result.reply };
+    }
+    if (result.status === "cancelled") {
+      return { status: "cancelled" };
+    }
+    return { status: "failed", error: result.error?.message ?? "The agent failed." };
+  } catch (error) {
+    return { status: "failed", error: describeError(error) };
+  } finally {
+    clearTimeout(timer);
+    ctx.abortSignal.removeEventListener("abort", abort);
+  }
 }
 
 /* -------------------------------------------------------------------------- */
@@ -431,7 +548,7 @@ async function loadTarget(runId: string, fallbackUrl: string) {
     retailer = null;
   }
 
-  return { url: stored, retailer };
+  return { url: stored, retailer, startedAt: run?.startedAt ?? null };
 }
 
 async function note(runId: string, type: string, label: string, detail?: string) {
@@ -479,6 +596,8 @@ async function finalize(runId: string, report: ResearchReport) {
   const durationMs = Math.max(0, Date.parse(withSources.completedAt) - startedAt);
 
   withSources.costUsd = spentByRun(runId);
+  withSources.lookups = callsByRun(runId);
+  withSources.credits = creditsByRun(runId);
   completeRun(runId, withSources, durationMs);
 
   return {

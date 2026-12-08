@@ -21,6 +21,7 @@
  */
 
 import { env } from "./env.js";
+import { requestRemainingMs } from "./budget.js";
 import { assertRunWithinBudget, assertWithinBudget, recordCall, SpendLimitError } from "./spend.js";
 
 import {
@@ -28,6 +29,8 @@ import {
   parseFullTextResponse,
   parseRedditCommentsResponse,
   parseRedditSearchResponse,
+  parseReportedCost,
+  parseReportedCredits,
   parseScrapeResponse,
   parseWebSearchResponse,
   parseYoutubeResponse,
@@ -55,6 +58,8 @@ export {
   parsePrice,
   parseRedditCommentsResponse,
   parseRedditSearchResponse,
+  parseReportedCost,
+  parseReportedCredits,
   parseScrapeResponse,
   parseWebSearchResponse,
   parseYoutubeResponse,
@@ -121,35 +126,32 @@ export type AIsaCallOptions = {
   runId?: string | null;
 };
 
-const DEFAULT_TIMEOUT_MS = 45_000;
-const MAX_ATTEMPTS = 3;
+const DEFAULT_TIMEOUT_MS = 20_000;
+const MAX_ATTEMPTS = 2;
 
 /**
- * Pull the reported cost out of an AIsa response.
+ * How long this request may take.
  *
- * The exact field name differs between providers, so several shapes are
- * accepted. When no cost is reported the call is recorded as zero — an
- * unknown cost is never invented.
+ * A request is never allowed to outlive the run it belongs to: the ceiling is
+ * the moment its result is needed, less a moment to write the result down.
+ * That moment is the phase's *request* deadline, which sits after the lookup
+ * window — so a lookup that has already been paid for is allowed to finish
+ * even when the window has closed, and the agent still has time to answer.
+ * A request that cannot be given a sensible amount of time is not sent at
+ * all.
  */
-function reportedCost(payload: unknown): number | null {
-  if (!payload || typeof payload !== "object") return null;
-  const record = payload as Record<string, unknown>;
+function timeoutFor(runId: string | null | undefined, requested?: number): number {
+  const cap = requested ?? env.aisaCallTimeoutMs;
+  if (!runId) return cap;
 
-  const read = (source: Record<string, unknown>): number | null => {
-    for (const key of ["costDollars", "cost_usd", "cost", "total_cost", "totalCost"]) {
-      const value = source[key];
-      if (typeof value === "number" && Number.isFinite(value)) return value;
-    }
-    return null;
-  };
+  const left = requestRemainingMs(runId);
+  if (!Number.isFinite(left)) return cap;
+  if (left <= 0) return Math.min(cap, 1_000);
 
-  const direct = read(record);
-  if (direct !== null) return direct;
-
-  const data = record.data;
-  if (data && typeof data === "object") return read(data as Record<string, unknown>);
-
-  return null;
+  // A request that runs out of time is not retried — a slow page will not be
+  // any faster the second time — so the request may use nearly all of what
+  // is left, not half of it.
+  return Math.max(1_000, Math.min(cap, left - 2_000));
 }
 
 function sleep(ms: number): Promise<void> {
@@ -194,10 +196,11 @@ export async function aisaRequest<T>(
     assertRunWithinBudget(options.runId);
 
     const controller = new AbortController();
-    const timeout = setTimeout(
-      () => controller.abort(),
-      options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
-    );
+    let timedOut = false;
+    const timeout = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, timeoutFor(options.runId, options.timeoutMs ?? DEFAULT_TIMEOUT_MS));
 
     try {
       const response = await fetch(url, {
@@ -236,7 +239,12 @@ export async function aisaRequest<T>(
         );
       }
 
-      recordCall(path, reportedCost(parsed) ?? 0, options.runId ?? null);
+      recordCall(
+        path,
+        parseReportedCost(parsed) ?? 0,
+        parseReportedCredits(parsed),
+        options.runId ?? null,
+      );
 
       return parsed as T;
     } catch (error) {
@@ -245,6 +253,9 @@ export async function aisaRequest<T>(
       // spend more time and more money.
       if (error instanceof SpendLimitError) throw error;
       if (error instanceof AIsaError && error.status < 500 && error.status !== 429) throw error;
+      // A request that ran out of time is not going to be any faster the
+      // second time, and the retry would eat the rest of the run's window.
+      if (timedOut) break;
       if (attempt === MAX_ATTEMPTS) break;
       await sleep(600 * 2 ** (attempt - 1) + Math.floor(Math.random() * 250));
     } finally {

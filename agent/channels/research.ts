@@ -29,14 +29,20 @@ import {
 } from "../../lib/db.js";
 import { env } from "../../lib/env.js";
 import { checkRateLimit } from "../../lib/rate-limit.js";
-import { spentByRun } from "../../lib/spend.js";
+import { callsByRun, creditsByRun, spentByRun } from "../../lib/spend.js";
 import { validateProductUrl } from "../../lib/url-guard.js";
 
 /** How many research runs may be in flight at once. */
 const MAX_CONCURRENT_RUNS = 3;
 
-/** A run that has been "running" longer than this is treated as abandoned. */
-const STALE_AFTER_MS = 30 * 60 * 1000;
+/**
+ * A run that has been "running" longer than this is treated as abandoned.
+ *
+ * A run cannot legitimately last longer than twice its own budget, so this
+ * scales with the budget rather than being a fixed half hour: a stuck run
+ * shows as failed instead of spinning forever.
+ */
+const STALE_AFTER_MS = Math.max(env.researchRunBudgetMs * 2, 5 * 60 * 1000);
 
 export default defineChannel({
   routes: [
@@ -115,6 +121,10 @@ export default defineChannel({
           auth: null,
         });
         waitUntil(supervise(sessionId, delivery));
+        // The phases inside the run are bounded, but the turn that starts it
+        // is not: this cancels the session if the run outstays its budget, so
+        // a run always ends and the interface never spins forever.
+        waitUntil(cancelWhenOverdue(sessionId, attachSession));
       } catch (error) {
         failRun(sessionId, `The research agent could not be started: ${describe(error)}`, spentByRun(sessionId));
         return Response.json({ error: "The research agent could not be started." }, { status: 502 });
@@ -143,6 +153,10 @@ export default defineChannel({
         completedAt: run.completedAt,
         durationMs: run.durationMs,
         costUsd: run.costUsd,
+        // What the run actually spent: the paid lookups it made, and the
+        // credits AIsa reported for them.
+        lookups: callsByRun(run.id),
+        credits: creditsByRun(run.id),
         sourceCount: run.sourceCount,
         error: run.error,
       }));
@@ -174,6 +188,8 @@ export default defineChannel({
           completedAt: current.completedAt,
           durationMs: current.durationMs,
           costUsd: spentByRun(params.runId),
+          lookups: callsByRun(params.runId),
+          credits: creditsByRun(params.runId),
           sourceCount: current.sourceCount,
           error: current.error,
         },
@@ -321,6 +337,38 @@ function markStaleIfAbandoned(run: RunSummary): RunSummary {
   recordEvent(run.id, "run", "Research abandoned", "The run did not finish in time.");
 
   return getRun(run.id) ?? run;
+}
+
+/**
+ * Stop a run that has outstayed its budget.
+ *
+ * The research phases are bounded, but the turn that starts the run — the
+ * root agent's own call to the model — is not. When the run's budget is
+ * spent the session is cancelled and the run is marked failed, so a run
+ * always ends and the interface never spins forever.
+ */
+async function cancelWhenOverdue(
+  runId: string,
+  attachSession: (sessionId: string) => { cancel: () => Promise<unknown> },
+): Promise<void> {
+  // A little longer than the run's own budget: the run's phases spend theirs
+  // first, and this is the backstop for everything outside them.
+  await new Promise((resolve) => setTimeout(resolve, env.researchRunBudgetMs + 30_000));
+
+  const run = getRun(runId);
+  if (!run || run.status !== "running") return;
+
+  try {
+    await attachSession(runId).cancel();
+  } catch {
+    // The session may already be gone; the row still has to be closed.
+  }
+
+  failRun(
+    runId,
+    "The research run took longer than its budget allows and was stopped.",
+    spentByRun(runId),
+  );
 }
 
 /** A short, safe description of an error. */

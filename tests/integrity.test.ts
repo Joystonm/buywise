@@ -155,6 +155,8 @@ function reportFixture(): ResearchReport {
     sources: [],
     completedAt: "2026-12-08T10:05:00.000Z",
     costUsd: 0.2,
+    lookups: 12,
+    credits: 14,
   };
 }
 

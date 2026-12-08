@@ -2,7 +2,7 @@ import { defineTool } from "eve/tools";
 import { z } from "zod";
 
 import { searchWeb } from "../../../../lib/research-tools";
-import { runIdFromContext } from "../../../../lib/run-context";
+import { researchContextFrom } from "../../../../lib/run-context";
 
 /**
  * Search for manufacturer pages and spec sheets.
@@ -28,7 +28,7 @@ export default defineTool({
       .describe("How many results to return (default 8)."),
   }),
   execute: async ({ query, limit }, ctx) => {
-    const result = await searchWeb(query, limit ?? 8, "spec", runIdFromContext(ctx));
+    const result = await searchWeb(query, limit ?? 8, "spec", researchContextFrom(ctx));
     return result;
   },
 });

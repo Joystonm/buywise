@@ -18,6 +18,8 @@ import {
   parseEbayResponse,
   parseRedditCommentsResponse,
   parseRedditSearchResponse,
+  parseReportedCost,
+  parseReportedCredits,
   parseScrapeResponse,
   parseWebSearchResponse,
   parseYoutubeResponse,
@@ -87,6 +89,37 @@ test("shippingFromText reads eBay's shipping phrases", () => {
   assert.equal(shippingFromText("$5 delivery + $3 handling"), null);
   assert.equal(shippingFromText(""), null);
   assert.equal(shippingFromText(undefined), null);
+});
+
+/* -------------------------------------------------------------------------- */
+/* Spend                                                                       */
+/* -------------------------------------------------------------------------- */
+
+test("the credits a live call cost are read from the response", () => {
+  // Firecrawl reports `creditsUsed`, Reddit reports `credits_charged`.
+  // These are recordings of real responses, so the field names are the ones
+  // the upstream service actually sends.
+  assert.equal(parseReportedCredits(fixture("firecrawl-scrape.json")), 1);
+  assert.equal(parseReportedCredits(fixture("firecrawl-search.json")), 1);
+  assert.equal(parseReportedCredits(fixture("reddit-search.json")), 1);
+  assert.equal(parseReportedCredits(fixture("reddit-comments.json")), 1);
+});
+
+test("a response that reports no credits is recorded as none, not as a guess", () => {
+  // The eBay and YouTube endpoints do not report what they cost. Saying
+  // "zero" would be a claim we cannot support, and so would any number we
+  // made up — so the count stays at nothing and the run's own totals say so.
+  assert.equal(parseReportedCredits(fixture("ebay-search.json")), 0);
+  assert.equal(parseReportedCredits(fixture("youtube-search.json")), 0);
+  assert.equal(parseReportedCredits({}), 0);
+  assert.equal(parseReportedCredits(null), 0);
+});
+
+test("a reported cost is read when there is one, and left unknown when there is not", () => {
+  assert.equal(parseReportedCost({ costDollars: 0.25 }), 0.25);
+  assert.equal(parseReportedCost({ data: { cost_usd: 0.5 } }), 0.5);
+  assert.equal(parseReportedCost(fixture("firecrawl-scrape.json")), null);
+  assert.equal(parseReportedCost(null), null);
 });
 
 /* -------------------------------------------------------------------------- */

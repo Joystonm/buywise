@@ -335,6 +335,15 @@ fail loudly when missing.
 | `AISA_MAX_PRICE_PER_REQUEST_USD` | no | `0.25` | Cap sent to AIsa as `X-AISA-Max-Price-USD` on each request. |
 | `AISA_MAX_PRICE_PER_RUN_USD` | no | `1.50` | Cap across one research run. |
 | `AISA_MAX_DAILY_USD` | no | `5.00` | Cap across one UTC day. |
+| `RESEARCH_RUN_BUDGET_MS` | no | `165000` | Wall-clock budget for one whole research run. The run starts when the link is submitted, so this covers the model's first turn too. |
+| `RESEARCH_IDENTIFY_BUDGET_MS` | no | `20000` | Lookup window for the identifying phase. Reading the product page is the slowest lookup of the run. |
+| `RESEARCH_PARALLEL_BUDGET_MS` | no | `20000` | Lookup window for the four parallel research agents. They run at the same time, so they share it. |
+| `RESEARCH_DECIDE_BUDGET_MS` | no | `35000` | How long the Decision Agent may take to write its answer. The Decision Agent makes no paid lookups, so this is pure model time. |
+| `RESEARCH_ANSWER_MS` | no | `25000` | How long a research agent may take to write its answer, after its lookup window closes. |
+| `RESEARCH_DECIDE_RESERVE_MS` | no | `40000` | The share of the run kept back for the decision, so a slow research phase still leaves time for a recommendation. |
+| `RESEARCH_MAX_CALLS_PER_RUN` | no | `20` | Paid AIsa lookups one whole run may make. |
+| `RESEARCH_MAX_CALLS_PER_AGENT` | no | `5` | Paid AIsa lookups one agent may make. No single agent can spend the run's whole allowance. |
+| `AISA_CALL_TIMEOUT_MS` | no | `40000` | Timeout on one AIsa request. A request still running when the run's remaining time is shorter is cut short. |
 | `RATE_LIMIT_PER_MINUTE` | no | `20` | Research runs one caller may start per minute. |
 | `MAX_URL_LENGTH` | no | `2000` | The longest product link accepted. |
 
@@ -492,6 +501,14 @@ fan-out. Three things keep the cost down:
    Decision Agent — the two that have to adjudicate — run on the reasoning
    model.
 
+Every agent runs at a **low reasoning effort**, and that is a measured
+decision rather than a default. MiniMax's default effort spends the whole
+token budget thinking: on the Decision Agent's own prompt it took **111
+seconds** and returned a truncated report, because the reasoning used up the
+budget before a word of the answer was written. The same prompt at a low
+effort took **23 seconds** and returned the whole report. `scripts/minimax-latency.mjs`
+measures this against the live API.
+
 On top of that, every AIsa call is bounded three ways:
 
 - a per-request cap, sent to AIsa as `X-AISA-Max-Price-USD`;
@@ -501,6 +518,44 @@ On top of that, every AIsa call is bounded three ways:
 A run that keeps searching cannot drain the day's budget on its own. Every
 call's cost is recorded in the `aisa_calls` table and attributed to its run,
 and the run's total cost is shown in the interface.
+
+AIsa reports its spend in **credits**, not in dollars, so the interface shows
+the honest number: how many paid lookups the run made, and how many credits
+they cost. The dollar caps above are still sent to AIsa on every request.
+
+### The research budget
+
+A run is also bounded in **time** and in **lookups**, so it always finishes
+inside the time the interface promises and never spends more credit than it
+was given. `lib/budget.ts` holds the budget for the run, and every research
+tool consults it *before* it sends anything:
+
+- **Time.** The run has a wall-clock budget (`RESEARCH_RUN_BUDGET_MS`), and
+  each phase a shorter one — the identifying phase, then the four parallel
+  agents, then the decision. A phase can never run past the end of the run.
+  The clock starts when the link is submitted, so the model's first turn is
+  inside the promise too. Every model turn is cut short when the window
+  closes, so an agent that stops answering cannot hold the run open.
+- **Three deadlines per phase.** The *lookup window* is when new paid lookups
+  stop. The *request deadline* is a short tail later, when a lookup that is
+  already running must have finished — a page that has already been paid for
+  is never thrown away. The *answer deadline* is later still, when the agent's
+  answer must be complete: a section that is cut off half-written is a section
+  the reader never sees. The turn is cut a moment after that, and never later
+  than the end of the run. The research phase keeps the decision's share of the
+  run back, so a slow research phase still ends with a recommendation.
+- **Lookups.** One cap for the whole run and a smaller one for each agent, so
+  no single agent can spend the run's allowance on its own.
+- **The cache.** A page or a query that has already been fetched is served
+  from the run's cache and costs nothing. Two agents asking for the same
+  retailer page share one call.
+- **Clamped timeouts.** One AIsa request is cut short when the run's
+  remaining time is shorter than the request's own timeout, so a slow
+  upstream service cannot push the run past its budget.
+
+A refused lookup is not an error. The agent is told its lookups are used up
+and writes up what it already has — the report is thinner, but it is finished
+and it is true.
 
 ---
 
@@ -515,8 +570,10 @@ and the run's total cost is shown in the interface.
   cloud metadata hosts, internal suffixes, non-`http(s)` schemes, embedded
   credentials and non-standard ports.
 - **The web API is rate-limited** per caller, and caps concurrent research runs.
-- **All upstream calls have a timeout** (45s) and bounded retries (429 and 5xx
-  only — a budget limit is never retried).
+- **All upstream calls have a timeout** (40s, and shorter still when the
+  research run is close to its deadline) and bounded retries (429 and 5xx
+  only — a budget limit is never retried, and neither is a request that ran
+  out of time).
 - **Logs contain no user data.** A submitted URL is a product link, and only
   the product link and the run's own identifiers are recorded.
 

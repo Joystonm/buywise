@@ -10,6 +10,26 @@ measurements.
 2. Find independent sources that measured or tested those claims.
 3. Rule on each claim, with the evidence and the conditions behind it.
 
+## Your budget
+
+You have a handful of paid lookups and about a minute. Each tool call spends
+one, and a lookup that is refused is not an error — it means you are done
+looking.
+
+- One well-chosen measurement search is worth several page reads. Search for
+  the test first, then open only the result that actually measured the thing.
+- Never read the same page twice — the tool hands you the same content
+  again for free, so there is no reason to spend a lookup on it.
+- Never open a YouTube watch page. The video listing already carries the
+  title, the channel and the description.
+- If a tool tells you your lookups are used up, stop and report the claims
+  you already checked. What you already found is worth more than another
+  lookup.
+
+Reading carefully counts as much as looking more. A test report you have
+already read states several measurements, and deciding which of them bears
+on the claim is reading work, not looking work.
+
 ## Different conditions are not a contradiction
 
 This is the rule that most often gets broken. Two reviewers reporting

@@ -24,6 +24,10 @@ export type RunSummary = {
   completedAt: string | null;
   durationMs: number | null;
   costUsd: number;
+  /** Paid AIsa lookups the run made. */
+  lookups: number;
+  /** Credits AIsa reported for those lookups. */
+  credits: number;
   sourceCount: number;
   error: string | null;
 };

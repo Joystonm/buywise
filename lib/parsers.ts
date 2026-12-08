@@ -13,6 +13,70 @@
  */
 
 /* -------------------------------------------------------------------------- */
+/* Spend                                                                       */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * Pull the reported cost out of an AIsa response.
+ *
+ * The exact field name differs between endpoints, so several shapes are
+ * accepted. When no cost is reported the answer is `null` — an unknown cost
+ * is never invented, and never reported as zero when it was not zero.
+ */
+export function parseReportedCost(payload: unknown): number | null {
+  if (!payload || typeof payload !== "object") return null;
+  const record = payload as Record<string, unknown>;
+
+  const read = (source: Record<string, unknown>): number | null => {
+    for (const key of ["costDollars", "cost_usd", "cost", "total_cost", "totalCost"]) {
+      const value = source[key];
+      if (typeof value === "number" && Number.isFinite(value)) return value;
+    }
+    return null;
+  };
+
+  const direct = read(record);
+  if (direct !== null) return direct;
+
+  const data = record.data;
+  if (data && typeof data === "object") return read(data as Record<string, unknown>);
+
+  return null;
+}
+
+/**
+ * Pull the reported credit count out of an AIsa response.
+ *
+ * AIsa publishes what a call cost as credits, and the field name differs by
+ * endpoint: the Firecrawl endpoints report `creditsUsed`, the Reddit
+ * endpoints report `credits_charged`. A run's credit use is what the reader
+ * actually pays for, so it is recorded rather than left at zero.
+ *
+ * A response that reports no credits at all returns `0`, which is the honest
+ * answer: nothing was reported, so nothing is claimed.
+ */
+export function parseReportedCredits(payload: unknown): number {
+  if (!payload || typeof payload !== "object") return 0;
+  const record = payload as Record<string, unknown>;
+
+  const read = (source: Record<string, unknown>): number => {
+    for (const key of ["creditsUsed", "credits_used", "credits_charged", "creditsUsedTotal"]) {
+      const value = source[key];
+      if (typeof value === "number" && Number.isFinite(value)) return value;
+    }
+    return 0;
+  };
+
+  const direct = read(record);
+  if (direct > 0) return direct;
+
+  const data = record.data;
+  if (data && typeof data === "object") return read(data as Record<string, unknown>);
+
+  return 0;
+}
+
+/* -------------------------------------------------------------------------- */
 /* Page retrieval                                                              */
 /* -------------------------------------------------------------------------- */
 

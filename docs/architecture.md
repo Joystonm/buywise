@@ -320,13 +320,81 @@ Every call carries:
 
 - `X-AISA-Max-Price-USD` — the per-request cap;
 - `Idempotency-Key` — so a retry cannot double-charge;
-- a 45-second timeout;
-- up to three attempts, with exponential backoff, **only** for 429 and 5xx.
+- a 40-second timeout, shortened further when the run's remaining time is
+  shorter than that;
+- up to two attempts, with exponential backoff, **only** for 429 and 5xx.
 
 Locally, `lib/spend.ts` enforces a per-run cap and a per-UTC-day cap, and
 records every call's cost in the `aisa_calls` table, attributed to its run.
+AIsa reports what a call cost in **credits** — Firecrawl's endpoints report
+`creditsUsed`, Reddit's report `credits_charged` — and those are what the
+run's totals count; the eBay and YouTube endpoints report nothing, and a
+figure that was not reported is never guessed at.
 A budget limit is never retried — retrying it would only spend more time and
-more money.
+more money. Neither is a request that ran out of time: a slow page will not
+be any faster the second time, and the retry would eat the run's window.
+
+### The research budget
+
+`lib/budget.ts` holds one budget per run, in the process that runs the
+research, and every research tool consults it before it spends anything.
+A tool that is refused is not an error: it tells the model the window is
+closed, and the model writes up what it already has.
+
+The budget is bounded three ways.
+
+**Time.** The run has a deadline, and each phase a shorter one. `beginRun`
+anchors the deadline to the moment the link was submitted rather than to the
+first lookup, so the model's own first turn is inside the promise the
+interface makes. `beginPhase` gives the phase the smaller of its own window
+and what is left of the run, so a phase can never outlive the run.
+
+Each phase has **three** deadlines, and the sequence between them is what
+makes the report usable:
+
+- the **lookup window** — when new paid lookups stop. From that moment every
+  tool refuses and says so in terms the model acts on: *do not look anything
+  else up, write your final answer now*;
+- the **request deadline** — a short tail later (10 s by default), when a
+  lookup that is *already running* must have finished. The timeout on each
+  upstream request is clamped to this deadline rather than to the lookup
+  window, so a slow page that has already been paid for still arrives and is
+  still used. Without that, a phase boundary would throw away the finding it
+  had just paid for;
+- the **answer deadline** — later still, when the agent's answer must be
+  complete (`RESEARCH_ANSWER_MS`, and `RESEARCH_DECIDE_BUDGET_MS` for the
+  Decision Agent). This is the time the model needs to turn what it found
+  into its report, and it is deliberately generous: a section that is cut off
+  half-written is a section the reader never sees.
+
+The agent's turn is cut a couple of seconds after the answer deadline, and
+never later than the end of the run.
+
+The same bound applies to the model turns. `askAgent` sends each turn with
+its own abort signal and gives it what is left of the turn deadline; when
+that closes the turn is aborted and reports itself as cancelled, so the
+orchestrator records a gap and moves on instead of waiting for a model that
+has stopped answering.
+
+The decision's share of the run is **reserved**: the research phase's turn
+deadline is capped at `run deadline − RESEARCH_DECIDE_RESERVE_MS`, so a slow
+research phase cannot leave the report without a recommendation. The reserve
+never takes more than half of what is left, so a run that is nearly over
+still leaves the last phase a share of it.
+
+**Credit.** A cap on the paid AIsa lookups one run may make, and a smaller
+cap for one agent — so no single agent can spend the run's allowance on its
+own. Every primitive checks the run's cache first, so a page or a query that
+has already been paid for is served from memory and costs nothing: two
+agents asking for the same retailer page share one call.
+
+**Attention.** The per-agent cap keeps one agent from spending its whole
+window on one source. Each subagent's instructions tell it to search before
+it reads, never to read the same page twice, never to open a video watch
+page, and to stop and report when its lookups are refused.
+
+The Decision Agent makes no paid lookups at all — it reads what the other
+five agents found and reasons about it, on MiniMax.
 
 ---
 
@@ -344,6 +412,27 @@ the key from the environment at call time:
 | `MiniMax-M3.1-Flash` | `MINIMAX_FAST_MODEL` | Product Detective, Price Hunter, Review Investigator, Alternative Finder |
 
 `MINIMAX_REASONING_MODEL=MiniMax-M3` restores the previous generation.
+
+### The reasoning effort
+
+Every agent runs at `reasoning: "low"`. eve forwards that level to the AI SDK
+call, and the OpenAI-compatible provider sends it as `reasoning_effort` — so
+MiniMax, not eve, decides what it means.
+
+This is a measured decision, not a default. `scripts/minimax-latency.mjs`
+calls the live API with the Decision Agent's own prompt:
+
+| Model | Effort | Time | Answer |
+| --- | --- | --- | --- |
+| `MiniMax-M4` | provider default | 111 s | truncated — the token budget went on reasoning |
+| `MiniMax-M4` | `low` | 23 s | complete |
+| `MiniMax-M3.1-Flash` | provider default | 84 s | complete |
+| `MiniMax-M3.1-Flash` | `low` | 22 s | complete |
+
+The default effort does not merely take longer: it spends the whole
+completion budget on reasoning tokens and returns an empty answer. A low
+effort is faster *and* returns more of the report, so it is what the agents
+use.
 
 ### How an agent is asked for a structured result
 

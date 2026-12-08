@@ -112,6 +112,13 @@ function open(): DatabaseSync {
     CREATE INDEX IF NOT EXISTS idx_catalog_refs_run ON catalog_refs(run_id);
   `);
 
+  // AIsa reports what a call cost in credits, and the column that records
+  // that was added after the first databases were created.
+  const columns = db.prepare("PRAGMA table_info(aisa_calls)").all() as { name?: string }[];
+  if (!columns.some((column) => column.name === "credits")) {
+    db.exec("ALTER TABLE aisa_calls ADD COLUMN credits REAL NOT NULL DEFAULT 0");
+  }
+
   return db;
 }
 

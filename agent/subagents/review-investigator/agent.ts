@@ -13,5 +13,7 @@ export default defineAgent({
     "Investigates owner reviews and recurring complaints, separating repeated themes from one-off comments.",
   model: minimaxFast,
   modelContextWindowTokens: MINIMAX_CONTEXT_WINDOW_TOKENS,
+  // A low reasoning effort keeps the turn short enough for the run's window.
+  reasoning: "low",
   tool: false,
 });

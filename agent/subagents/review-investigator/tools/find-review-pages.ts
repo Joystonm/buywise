@@ -2,7 +2,7 @@ import { defineTool } from "eve/tools";
 import { z } from "zod";
 
 import { searchWeb } from "../../../../lib/research-tools";
-import { runIdFromContext } from "../../../../lib/run-context";
+import { researchContextFrom } from "../../../../lib/run-context";
 
 /** Find review pages across retailers and editorial sites. */
 export default defineTool({
@@ -21,6 +21,6 @@ export default defineTool({
       .describe("How many results to return (default 8)."),
   }),
   execute: async ({ query, limit }, ctx) => {
-    return await searchWeb(query, limit ?? 8, "review", runIdFromContext(ctx));
+    return await searchWeb(query, limit ?? 8, "review", researchContextFrom(ctx));
   },
 });

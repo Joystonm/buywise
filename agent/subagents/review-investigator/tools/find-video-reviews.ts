@@ -2,7 +2,7 @@ import { defineTool } from "eve/tools";
 import { z } from "zod";
 
 import { findVideos } from "../../../../lib/research-tools";
-import { runIdFromContext } from "../../../../lib/run-context";
+import { researchContextFrom } from "../../../../lib/run-context";
 
 /** Long-form video reviews, where problems usually get demonstrated. */
 export default defineTool({
@@ -14,6 +14,6 @@ export default defineTool({
       .describe("A video-review query, e.g. 'MacBook Pro 14 M4 Pro long term review'."),
   }),
   execute: async ({ query }, ctx) => {
-    return await findVideos(query, runIdFromContext(ctx));
+    return await findVideos(query, researchContextFrom(ctx));
   },
 });

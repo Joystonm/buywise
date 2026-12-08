@@ -302,6 +302,10 @@ export const researchReportSchema = z.object({
   completedAt: z.string(),
   /** Total USD spent on research for this run. */
   costUsd: z.number(),
+  /** How many paid AIsa lookups the run made. */
+  lookups: z.number(),
+  /** Credits AIsa reported for those lookups. */
+  credits: z.number(),
 });
 
 export type ResearchReport = z.infer<typeof researchReportSchema>;

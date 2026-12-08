@@ -2,7 +2,7 @@ import { defineTool } from "eve/tools";
 import { z } from "zod";
 
 import { readRedditThread } from "../../../../lib/research-tools";
-import { runIdFromContext } from "../../../../lib/run-context";
+import { researchContextFrom } from "../../../../lib/run-context";
 
 /** Read the replies in a forum thread — where the detail usually is. */
 export default defineTool({
@@ -16,6 +16,6 @@ export default defineTool({
       .describe("The thread's title, if you already know it from a search result."),
   }),
   execute: async ({ url, title }, ctx) => {
-    return await readRedditThread(url, runIdFromContext(ctx), title ?? null);
+    return await readRedditThread(url, researchContextFrom(ctx), title ?? null);
   },
 });

@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useMemo } from "react";
 
-import { formatCost, formatDuration, formatRelativeTime, hostOf } from "@/lib/format";
+import { formatDuration, formatRelativeTime, hostOf } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
 import type { RunDetail, RunEvent } from "@/lib/api";
@@ -82,7 +82,7 @@ export function ResearchView({
       <dl className="mt-8 grid grid-cols-3 gap-px overflow-hidden rounded-xl border border-border bg-border">
         <Stat label="Elapsed" value={formatDuration(elapsed)} />
         <Stat label="Sources retrieved" value={String(detail?.run.sourceCount ?? 0)} />
-        <Stat label="Spent" value={formatCost(detail?.run.costUsd ?? 0)} />
+        <Stat label="Paid lookups" value={String(detail?.run.lookups ?? 0)} />
       </dl>
 
       {/* Stages */}

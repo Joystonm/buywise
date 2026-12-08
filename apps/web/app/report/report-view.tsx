@@ -6,6 +6,7 @@ import { useMemo } from "react";
 import { VerdictBadge } from "@/app/_components/verdict-badge";
 import {
   formatConfidence,
+  formatCost,
   formatPrice,
   formatRelativeTime,
   formatTimestamp,
@@ -527,7 +528,9 @@ export function ReportView({
           )}
 
           <p className="mt-5 text-[13px] text-muted-foreground">
-            Research cost {report.costUsd.toFixed(2)} USD · completed{" "}
+            {report.lookups} paid lookups
+            {report.credits > 0 ? ` · ${report.credits} credits` : ""}
+            {report.costUsd > 0 ? ` · ${formatCost(report.costUsd)}` : ""} · completed{" "}
             {formatTimestamp(report.completedAt)}
           </p>
         </Section>

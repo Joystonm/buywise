@@ -2,7 +2,7 @@ import { defineTool } from "eve/tools";
 import { z } from "zod";
 
 import { readPage } from "../../../../lib/research-tools";
-import { runIdFromContext } from "../../../../lib/run-context";
+import { researchContextFrom } from "../../../../lib/run-context";
 
 /**
  * Read the product page the user linked to.
@@ -17,7 +17,8 @@ export default defineTool({
     url: z.string().describe("The product page URL to read."),
   }),
   execute: async ({ url }, ctx) => {
-    const page = await readPage(url, "retailer", runIdFromContext(ctx));
+    const page = await readPage(url, "retailer", researchContextFrom(ctx));
+    if ("exhausted" in page) return page;
     return {
       url: page.url,
       title: page.title,

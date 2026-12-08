@@ -116,6 +116,12 @@ export default function HistoryPage() {
                           <span>{formatDuration(run.durationMs)}</span>
                         </>
                       ) : null}
+                      {run.lookups > 0 ? (
+                        <>
+                          <span aria-hidden>·</span>
+                          <span>{run.lookups} paid lookups</span>
+                        </>
+                      ) : null}
                       {run.costUsd > 0 ? (
                         <>
                           <span aria-hidden>·</span>

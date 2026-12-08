@@ -2,7 +2,7 @@ import { defineTool } from "eve/tools";
 import { z } from "zod";
 
 import { readPage } from "../../../../lib/research-tools";
-import { runIdFromContext } from "../../../../lib/run-context";
+import { researchContextFrom } from "../../../../lib/run-context";
 
 /** Read a source that makes or measures a claim. */
 export default defineTool({
@@ -12,7 +12,8 @@ export default defineTool({
     url: z.string().describe("The page URL to read."),
   }),
   execute: async ({ url }, ctx) => {
-    const page = await readPage(url, "spec", runIdFromContext(ctx));
+    const page = await readPage(url, "spec", researchContextFrom(ctx));
+    if ("exhausted" in page) return page;
     return {
       url: page.url,
       title: page.title,
