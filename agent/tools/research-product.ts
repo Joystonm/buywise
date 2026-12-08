@@ -47,6 +47,7 @@ import {
   emptyReviews,
   pruneSourceIds,
   stripUnverifiedUrls,
+  verifyAlternativeUrls,
   verifyOfferUrls,
 } from "../../lib/report.js";
 import { catalogueDigest, resolveSources, validateSourceIds } from "../../lib/sources.js";
@@ -134,7 +135,9 @@ export default defineWorkflowTool({
         reviews,
         reality,
         alternatives,
-        decision: { sourceIds: [] },
+        // The recommendation has not been made yet, so it cannot cite
+        // anything; the Decision Agent gets the catalogue separately.
+        decision: emptyDecision("The recommendation has not been made yet."),
       });
       const evidence = await collectEvidence(citedIds);
 
@@ -293,8 +296,12 @@ ${identityBlock(identity)}
 Search other retailers, read their product pages, and check marketplace
 listings. Only count an offer when its variant attributes match the ones
 above. Report the price you actually saw, whether it was verified or
-estimated, and the availability the page states. Cite every offer with the
-source refs your tools returned.`;
+estimated, and the availability the page states.
+
+An offer's "url" must be exactly the URL your tool returned — never one you
+reconstructed — and that offer's "sourceIds" must include the ref of the page
+that URL came from. An offer whose page cannot be named is removed from the
+report, so cite the ref of the listing itself, not of a similar page.`;
 }
 
 function reviewMessage(url: string, identity: ProductIdentity): string {
@@ -307,7 +314,12 @@ ${identityBlock(identity)}
 Look at retailer reviews, owner forums and video reviews. Group what you find
 into recurring themes, and keep isolated complaints separate from recurring
 ones. Quote what owners said and cite every source with the refs your tools
-returned.`;
+returned.
+
+Each quote's "sourceId" must be the ref of the page that quote was written on.
+A theme whose quotes cannot be attributed is dropped from the report, and a
+theme's "sourceCount" is recounted from the quotes that survive, so only
+count the sources you can name.`;
 }
 
 function realityMessage(url: string, identity: ProductIdentity): string {
@@ -321,7 +333,12 @@ Take the claims the marketing makes — the claims in the product page's own
 description, the headline specifications, and any performance claims — and
 look for independent tests, reviews or documentation that bear on them.
 Different test conditions are not a contradiction. State what each source
-actually measured. Cite every source with the refs your tools returned.`;
+actually measured. Cite every source with the refs your tools returned.
+
+Each piece of evidence must carry the refs of the pages it came from. An
+evidence entry whose refs do not resolve is removed, so give the ref of the
+source that actually measured the thing, and describe the conditions it
+measured it under.`;
 }
 
 function alternativesMessage(url: string, identity: ProductIdentity): string {
@@ -333,8 +350,12 @@ ${identityBlock(identity)}
 
 Look for other products that solve the same job for a similar buyer, and price
 them. An alternative is only genuine if it competes with this product, not
-merely something else in the same category. Cite every candidate with the refs
-your tools returned.`;
+merely something else in the same category.
+
+An alternative's "url" must be exactly the URL your tool returned, and its
+"sourceIds" must include the ref of that page — an alternative whose page
+cannot be named is removed from the report. Do not write a product URL from
+memory.`;
 }
 
 function decisionMessage(
@@ -448,7 +469,7 @@ async function finalize(runId: string, report: ResearchReport) {
 
   const pruned = pruneSourceIds(report, new Set(kept));
   const { value: cleaned, removed } = stripUnverifiedUrls(pruned);
-  const verified = verifyOfferUrls(cleaned);
+  const verified = verifyAlternativeUrls(verifyOfferUrls(cleaned));
 
   const sources = resolveSources(kept);
   const withSources: ResearchReport = { ...verified, sources };

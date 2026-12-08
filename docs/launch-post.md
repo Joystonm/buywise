@@ -18,8 +18,9 @@ placeholders are.
 >
 > Every source is minted by the tool that fetched it. Agents can only cite
 > ids that exist. Citations that don't resolve are dropped and counted. URLs
-> in the prose that no tool returned are stripped. Offers that can't be tied
-> to a source page lose their "verified" badge.
+> in the prose that no tool returned are stripped. A price whose page can't
+> be named is removed from the report, and the cheapest price is recomputed
+> from what's left.
 >
 > If the research can't find something, the report says so and names the gap.
 > An empty section with a reason beats a plausible-looking number.

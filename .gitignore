@@ -34,3 +34,6 @@ Thumbs.db
 
 # TypeScript incremental build info
 *.tsbuildinfo
+
+# Next.js regenerates this on every dev/build run
+apps/web/next-env.d.ts

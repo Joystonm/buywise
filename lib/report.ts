@@ -20,7 +20,7 @@ import type {
   ResearchReport,
   ReviewAnalysis,
 } from "./schemas.js";
-import { knownUrls, normalizeUrl } from "./sources.js";
+import { knownUrls, listSources, normalizeUrl } from "./sources.js";
 
 /* -------------------------------------------------------------------------- */
 /* Honest fallbacks                                                            */
@@ -92,20 +92,99 @@ export function emptyDecision(reason: string): FinalReport {
 /* The integrity pass                                                          */
 /* -------------------------------------------------------------------------- */
 
-/** Fields that hold structured URLs or identifiers rather than prose. */
+/**
+ * Fields that hold structured URLs or identifiers rather than prose.
+ *
+ * `url` is here because offer and alternative URLs are checked separately and
+ * strictly — see `verifyOfferUrls` and `verifyAlternativeUrls`. A structured
+ * URL is never left as prose, and never survives without a catalogue page
+ * behind it.
+ */
 const STRUCTURED_KEYS = new Set(["productUrl", "canonicalUrl", "url", "id", "tool"]);
 
-const URL_PATTERN = /https?:\/\/[^\s<>()[\]"']+/gi;
+/**
+ * A URL in running text.
+ *
+ * Parentheses are part of the match so that a real URL such as
+ * `…/Samsung_Galaxy_(phone)` is not cut in half; unbalanced closing
+ * parentheses are trimmed back off afterwards.
+ */
+const URL_PATTERN = /https?:\/\/[^\s<>"']+/gi;
 
-/** URLs in the catalogue, in both raw and normalised form. */
-function catalogueUrlSet(): Set<string> {
-  const known = knownUrls();
-  const expanded = new Set<string>();
-  for (const url of known) {
-    expanded.add(url);
-    expanded.add(url.replace(/\/$/, ""));
+/** Drop trailing punctuation and unbalanced closing parentheses. */
+function trimUrlCandidate(raw: string): string {
+  let url = raw.replace(/[.,;:!?]+$/, "");
+  while (url.endsWith(")") && countOf(url, ")") > countOf(url, "(")) {
+    url = url.slice(0, -1);
   }
-  return expanded;
+  return url;
+}
+
+function countOf(text: string, character: string): number {
+  let count = 0;
+  for (const char of text) if (char === character) count += 1;
+  return count;
+}
+
+/**
+ * The catalogue, as the integrity pass needs it.
+ *
+ * Passing it in rather than reaching for the database keeps this logic
+ * testable: a test can build a catalogue of three URLs and check what
+ * survives, without touching the real source ledger.
+ */
+export type Catalogue = {
+  /** Every URL the catalogue knows, normalised. */
+  urls: Set<string>;
+  /** Source id to the URL that source points at. */
+  byId: Map<string, string>;
+};
+
+/** Build a catalogue from raw URLs and id-to-URL pairs. */
+export function makeCatalogue(
+  urls: Iterable<string> = [],
+  byId: Iterable<[string, string]> = [],
+): Catalogue {
+  const set = new Set<string>();
+  for (const url of urls) {
+    const normalized = normalizeUrl(url);
+    set.add(normalized);
+    set.add(normalized.replace(/\/$/, ""));
+  }
+  return { urls: set, byId: new Map(byId) };
+}
+
+/** The real catalogue, read from the source ledger. */
+function dbCatalogue(): Catalogue {
+  const byId = new Map<string, string>();
+  for (const source of listSources()) {
+    byId.set(source.id, normalizeUrl(source.url).replace(/\/$/, ""));
+  }
+  return makeCatalogue(knownUrls(), byId);
+}
+
+/**
+ * Is this URL one the catalogue knows?
+ *
+ * Returns the catalogue's own spelling when it is known, so the report shows
+ * the URL that was actually retrieved rather than the agent's rendering of it.
+ */
+function resolveKnownUrl(raw: string, catalogue: Catalogue): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+
+  const normalized = normalizeUrl(trimmed);
+  if (catalogue.urls.has(trimmed) || catalogue.urls.has(normalized)) return trimmed;
+
+  // The match may have been cut short by punctuation. Extend it if the
+  // catalogue holds a page that continues exactly where it stops.
+  for (const candidate of catalogue.urls) {
+    if (!candidate.startsWith(normalized)) continue;
+    const rest = candidate.slice(normalized.length);
+    if (rest === "" || "/?#".includes(rest[0])) return candidate;
+  }
+
+  return null;
 }
 
 /**
@@ -115,17 +194,19 @@ function catalogueUrlSet(): Set<string> {
  * in prose but not in the catalogue was written from memory, so it is removed
  * rather than shown to the reader.
  */
-export function stripUnverifiedUrls<T>(value: T): { value: T; removed: string[] } {
-  const known = catalogueUrlSet();
+export function stripUnverifiedUrls<T>(
+  value: T,
+  catalogue: Catalogue = dbCatalogue(),
+): { value: T; removed: string[] } {
   const removed: string[] = [];
 
   const walk = (node: unknown, key: string | null): unknown => {
     if (typeof node === "string") {
       if (key && STRUCTURED_KEYS.has(key)) return node;
       return node.replace(URL_PATTERN, (match) => {
-        const trimmed = match.replace(/[.,;:]+$/, "");
+        const trimmed = trimUrlCandidate(match);
         const suffix = match.slice(trimmed.length);
-        if (known.has(trimmed) || known.has(normalizeUrl(trimmed))) return trimmed + suffix;
+        if (resolveKnownUrl(trimmed, catalogue)) return trimmed + suffix;
         removed.push(trimmed);
         return "[link removed: no matching source]" + suffix;
       });
@@ -168,24 +249,46 @@ export function pruneSourceIds(report: ResearchReport, kept: Set<string>): Resea
     })),
   };
 
+  // A theme is only worth showing if something that survived the catalogue
+  // check still points at it. A theme whose every citation was invented is
+  // dropped rather than shown as an uncited summary.
+  const themes = report.reviews.themes
+    .map((theme) => {
+      const evidence = theme.evidence.filter((item) => kept.has(item.sourceId));
+      const sourceCount = new Set(evidence.map((item) => item.sourceId)).size;
+      return {
+        ...theme,
+        evidence,
+        sourceCount,
+        isRecurring: sourceCount >= 2,
+        isIsolated: sourceCount <= 1,
+      };
+    })
+    .filter((theme) => theme.evidence.length > 0);
+
+  const reviewSourceIds = new Set<string>([
+    ...keep(report.reviews.sourceIds),
+    ...themes.flatMap((theme) => theme.evidence.map((item) => item.sourceId)),
+  ]);
+
   const reviews = {
     ...report.reviews,
-    sourceIds: keep(report.reviews.sourceIds),
-    themes: report.reviews.themes.map((theme) => ({
-      ...theme,
-      evidence: theme.evidence.filter((evidence) => kept.has(evidence.sourceId)),
-    })),
+    sourceIds: [...reviewSourceIds],
+    sourceCount: reviewSourceIds.size,
+    themes,
   };
 
+  // A claim's evidence only counts if it still cites something. An evidence
+  // entry with no citation left is a statement presented as checked without
+  // a source, so it goes.
   const reality = {
     ...report.reality,
     sourceIds: keep(report.reality.sourceIds),
     claims: report.reality.claims.map((claim) => ({
       ...claim,
-      evidence: claim.evidence.map((evidence) => ({
-        ...evidence,
-        sourceIds: keep(evidence.sourceIds),
-      })),
+      evidence: claim.evidence
+        .map((evidence) => ({ ...evidence, sourceIds: keep(evidence.sourceIds) }))
+        .filter((evidence) => evidence.sourceIds.length > 0),
     })),
   };
 
@@ -204,24 +307,103 @@ export function pruneSourceIds(report: ResearchReport, kept: Set<string>): Resea
 }
 
 /**
- * An offer is only "verified" if we can point at the page it came from.
+ * Is this offer backed by a citation that points at its own page?
  *
- * If the retailer's URL is not in the catalogue, the offer stays — it may
- * still be a real listing — but it loses its verified flag and the report
- * says why.
+ * "Verified" means we can name the page the price came from — not merely
+ * that some page was retrieved during the run.
  */
-export function verifyOfferUrls(report: ResearchReport): ResearchReport {
-  const known = catalogueUrlSet();
+function offerIsBackedBySource(
+  offer: { url: string; sourceIds: string[] },
+  catalogue: Catalogue,
+): boolean {
+  const offerUrl = normalizeUrl(offer.url.trim()).replace(/\/$/, "");
+  for (const id of offer.sourceIds) {
+    const sourceUrl = catalogue.byId.get(id);
+    if (!sourceUrl) continue;
+    if (sourceUrl.replace(/\/$/, "") === offerUrl) return true;
+  }
+  return false;
+}
+
+/**
+ * Recompute the price summary from the listings that survived.
+ *
+ * The agent's own arithmetic is not trusted here: if the cheapest listing was
+ * removed, the report must not go on calling it the cheapest.
+ */
+function recomputePriceAggregates(
+  offers: PriceComparison["offers"],
+  previous: PriceComparison,
+): Partial<PriceComparison> {
+  const priced = offers.filter(
+    (offer): offer is PriceComparison["offers"][number] & { price: number } =>
+      typeof offer.price === "number",
+  );
+
+  if (priced.length === 0) {
+    return {
+      lowestPrice: null,
+      lowestOfferRetailer: null,
+      highestPrice: null,
+      comparableOfferCount: 0,
+      priceRangeIsMeaningful: false,
+    };
+  }
+
+  const verified = priced.filter((offer) => offer.verified);
+  const basis = verified.length > 0 ? verified : priced;
+
+  let lowest = basis[0];
+  let highest = basis[0];
+  for (const offer of basis) {
+    if (offer.price < lowest.price) lowest = offer;
+    if (offer.price > highest.price) highest = offer;
+  }
+
+  return {
+    lowestPrice: lowest.price,
+    lowestOfferRetailer: lowest.retailer || null,
+    highestPrice: highest.price,
+    comparableOfferCount: Math.min(previous.comparableOfferCount, priced.length),
+    priceRangeIsMeaningful: previous.priceRangeIsMeaningful && basis.length >= 2,
+  };
+}
+
+/**
+ * Check every listing against the catalogue.
+ *
+ * A price that no tool ever saw is a fabricated price, so a listing whose URL
+ * is not in the catalogue is removed rather than shown. A listing whose page
+ * is known but which cites no source for that page keeps its place but loses
+ * the verified flag.
+ */
+export function verifyOfferUrls(
+  report: ResearchReport,
+  catalogue: Catalogue = dbCatalogue(),
+): ResearchReport {
   const notes = [...report.prices.notes];
+  let dropped = 0;
   let demoted = 0;
 
-  const offers = report.prices.offers.map((offer) => {
-    const url = offer.url.trim();
-    const known1 = known.has(url) || known.has(normalizeUrl(url));
-    if (known1) return offer;
-    demoted += 1;
-    return { ...offer, verified: false };
+  const offers = report.prices.offers.flatMap((offer) => {
+    if (!resolveKnownUrl(offer.url, catalogue)) {
+      dropped += 1;
+      return [];
+    }
+    if (!offerIsBackedBySource(offer, catalogue)) {
+      demoted += 1;
+      return [{ ...offer, verified: false }];
+    }
+    return [offer];
   });
+
+  if (dropped > 0) {
+    notes.push(
+      `${dropped} listing${dropped === 1 ? "" : "s"} ${
+        dropped === 1 ? "was" : "were"
+      } removed because no source page was recorded for ${dropped === 1 ? "it" : "them"}.`,
+    );
+  }
 
   if (demoted > 0) {
     notes.push(
@@ -231,23 +413,60 @@ export function verifyOfferUrls(report: ResearchReport): ResearchReport {
     );
   }
 
-  return { ...report, prices: { ...report.prices, offers, notes } };
+  return {
+    ...report,
+    prices: {
+      ...report.prices,
+      ...recomputePriceAggregates(offers, report.prices),
+      offers,
+      notes,
+    },
+  };
+}
+
+/**
+ * Check every alternative against the catalogue.
+ *
+ * An alternative is a product the reader may go and buy, so its link has to
+ * be a page the research actually retrieved.
+ */
+export function verifyAlternativeUrls(
+  report: ResearchReport,
+  catalogue: Catalogue = dbCatalogue(),
+): ResearchReport {
+  const notes = [...report.alternatives.notes];
+  let dropped = 0;
+
+  const alternatives = report.alternatives.alternatives.filter((alternative) => {
+    if (resolveKnownUrl(alternative.url, catalogue)) return true;
+    dropped += 1;
+    return false;
+  });
+
+  if (dropped > 0) {
+    notes.push(
+      `${dropped} alternative${dropped === 1 ? "" : "s"} ${
+        dropped === 1 ? "was" : "were"
+      } removed because no source page was recorded for ${dropped === 1 ? "it" : "them"}.`,
+    );
+  }
+
+  return { ...report, alternatives: { ...report.alternatives, alternatives, notes } };
 }
 
 /**
  * Every source id the report cites, in the order the sections cite them.
+ *
+ * The parameter is typed as a slice of the report schema so that a new
+ * id-bearing field is a compile error here rather than a silently dropped
+ * citation.
  */
-export function collectSourceIds(report: {
-  identity: { sourceIds: string[] };
-  prices: { sourceIds: string[]; offers: { sourceIds: string[] }[] };
-  reviews: {
-    sourceIds: string[];
-    themes: { evidence: { sourceId: string }[] }[];
-  };
-  reality: { sourceIds: string[]; claims: { evidence: { sourceIds: string[] }[] }[] };
-  alternatives: { sourceIds: string[]; alternatives: { sourceIds: string[] }[] };
-  decision: { sourceIds: string[] };
-}): string[] {
+export function collectSourceIds(
+  report: Pick<
+    ResearchReport,
+    "identity" | "prices" | "reviews" | "reality" | "alternatives" | "decision"
+  >,
+): string[] {
   const ids: string[] = [];
   const push = (id: string | undefined | null) => {
     if (id && !ids.includes(id)) ids.push(id);

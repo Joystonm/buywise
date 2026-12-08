@@ -100,12 +100,27 @@ and replaced with a visible marker.
 
 `lib/report.ts` → `stripUnverifiedUrls()`
 
-### 4. An offer that cannot be tied to a source page loses its "verified" flag
+### 4. A price is only shown if the page it came from can be named
 
-The offer stays — it may well be a real listing — but it is marked unverified
-and the report says how many offers were demoted and why.
+Every listing and every alternative must point at a URL the catalogue holds.
 
-`lib/report.ts` → `verifyOfferUrls()`
+- A listing whose URL no tool ever returned is **removed**. The report says
+  how many were removed and why.
+- A listing whose page is known but which cites no source for that page keeps
+  its place but loses its **verified** flag.
+- The cheapest price is **recomputed** from the listings that survive, so the
+  report never goes on calling a removed listing the cheapest.
+
+`lib/report.ts` → `verifyOfferUrls()`, `verifyAlternativeUrls()`
+
+### 5. A theme that cannot be attributed does not appear
+
+A review quote must carry the ref of the page it was written on. If every
+quote under a theme loses its citation, the theme goes with them — and the
+corroboration count is recounted from the quotes that survive, so "recurring"
+means recurring among sources the report can actually name.
+
+`lib/report.ts` → `pruneSourceIds()`
 
 ### What this means in practice
 
@@ -209,8 +224,8 @@ rather than extract — run on the **reasoning** model. The other four run on th
 ### Requirements
 
 - **Node.js 22.13 or newer** — `node:sqlite` is used for storage and needs
-  22.13+ to be available without a flag. Developed and tested on 22.16.0 and
-  26.x; both work.
+  22.13+ to be available without a flag. Verified running on 22.16.0. Node 24+
+  is worth having anyway, because eve's own CLI requires it.
 - An **AIsa** API key — <https://aisa.one>
 - A **MiniMax** API key — <https://platform.minimax.io>
 
@@ -294,9 +309,10 @@ built-in test runner. It needs no API key, no network and no running agent.
 
 ```
 tests/
-  parsers.test.ts     18 tests — response parsing against live AIsa recordings
-  evidence.test.ts     8 tests — the source ledger and citation validation
-  url-guard.test.ts   11 tests — SSRF and URL validation
+  parsers.test.ts      18 tests — response parsing against live AIsa recordings
+  evidence.test.ts      8 tests — the source ledger and citation validation
+  integrity.test.ts    17 tests — the final integrity pass on the report
+  url-guard.test.ts    11 tests — SSRF and URL validation
   fixtures/            trimmed recordings of real AIsa API responses
 ```
 
@@ -318,6 +334,15 @@ The URL guard is covered by hostile-input tests: loopback, RFC 1918, link-local
 and CGNAT addresses, IPv6 loopback and unique-local, cloud metadata hosts,
 internal suffixes, `file:`/`javascript:`/`data:` schemes, embedded credentials
 and non-standard ports are each refused with a specific reason.
+
+The integrity tests are the ones that hold the no-fabrication promise in
+place. They build a catalogue by hand and check what survives it: a URL the
+catalogue never returned is stripped from the prose; a price whose page was
+never retrieved is removed from the report; an offer whose page cannot be
+named loses its verified flag; a quote that cannot be attributed takes its
+whole theme with it; a theme's corroboration is recounted from the quotes
+that survive; and the cheapest price is recomputed after a listing is removed,
+so the report never goes on calling a removed listing the cheapest.
 
 ---
 

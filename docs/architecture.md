@@ -212,7 +212,7 @@ dependency-free and pure, which is what makes it directly testable:
 
 ### The integrity pass
 
-`finalize()` in the orchestrator runs four checks before the report is
+`finalize()` in the orchestrator runs five checks before the report is
 written:
 
 ```
@@ -221,20 +221,35 @@ collectSourceIds(report)
         └─► pruneSourceIds(report, kept)
              └─► stripUnverifiedUrls(report)   → value, removed[]
                   └─► verifyOfferUrls(report)
-                       └─► completeRun(...)
+                       └─► verifyAlternativeUrls(report)
+                            └─► completeRun(...)
 ```
 
 1. **Collect** every id the report cites, in section order.
 2. **Validate** them against the catalogue. Unknown ids are dropped and the
    count is recorded on the run — so a hallucinated citation is not merely
    invisible, it is counted.
-3. **Prune** the dropped ids out of every section, including individual
-   pieces of theme and claim evidence.
+3. **Prune** the dropped ids out of every section. A piece of evidence that
+   cites nothing left is removed with it, and a theme whose every quote lost
+   its citation goes too — with its source count recounted from the quotes
+   that survived, so "recurring" means recurring among sources the report can
+   name.
 4. **Strip** any URL in the prose that the catalogue does not know, replacing
    it with a visible `[link removed: no matching source]` marker.
-5. **Demote** any price offer whose URL cannot be tied to a source page: the
-   offer stays, its `verified` flag goes, and the report says how many were
-   demoted.
+5. **Check every listing and alternative** against the catalogue:
+
+   - a URL no tool returned means the price or the product behind it was
+     written from memory — the listing is **removed**, and the report says how
+     many were removed;
+   - a page the catalogue knows but which the listing does not cite keeps its
+     place but loses its `verified` flag;
+   - the cheapest price is **recomputed** from the listings that survived, so
+     the report never goes on calling a removed listing the cheapest.
+
+The catalogue is passed into these functions rather than read from the
+database inside them, so the whole pass can be tested against a catalogue of
+three URLs with no API key, no network and no database — see
+`tests/integrity.test.ts`.
 
 ---
 
