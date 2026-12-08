@@ -1,0 +1,499 @@
+# BuyWise
+
+**Paste a product link. Get a buying recommendation with receipts.**
+
+BuyWise takes any product URL — an Amazon listing, a brand's own store page, a
+Best Buy product page, a Flipkart listing — and investigates that product across
+the internet. It finds the same product at other retailers, compares prices,
+reads what owners actually report, checks whether the marketing claims survive
+independent testing, looks for genuine alternatives, and then says whether to
+buy.
+
+Every price, rating, quote and specification in the report is linked to the
+page it came from, with the time it was retrieved. Nothing is written from
+memory. Where evidence is missing, the report says so and names the gap.
+
+Built for the [eve Builder Challenge](https://eve.dev/challenge) on
+**eve**, **AIsa** and **MiniMax**.
+
+![BuyWise landing page](docs/screenshots/landing.png)
+
+---
+
+## Table of contents
+
+- [What it does](#what-it-does)
+- [The honesty mechanism](#the-honesty-mechanism)
+- [Architecture](#architecture)
+- [The six agents](#the-six-agents)
+- [Getting started](#getting-started)
+- [Environment variables](#environment-variables)
+- [Running it](#running-it)
+- [Tests](#tests)
+- [Project layout](#project-layout)
+- [API](#api)
+- [Cost and rate controls](#cost-and-rate-controls)
+- [Security](#security)
+- [Screenshots](#screenshots)
+- [Demo video script](#demo-video-script)
+- [What is not done yet](#what-is-not-done-yet)
+- [License](#license)
+
+---
+
+## What it does
+
+Give BuyWise a link to a product you are considering. It answers six
+questions, in this order:
+
+| # | Question | Agent |
+| --- | --- | --- |
+| 1 | **What exactly is this?** Which product, which variant, which model number? | Product Detective |
+| 2 | **What does it cost everywhere?** | Price Hunter |
+| 3 | **What do owners actually report?** | Review Investigator |
+| 4 | **Do the claims hold up?** | Reality Checker |
+| 5 | **What else should I look at?** | Alternative Finder |
+| 6 | **Should I buy it?** | Decision Agent |
+
+The order matters. Questions 2–5 all depend on question 1, because a price is
+meaningless without knowing it is the *same* product: a 512 GB model must
+never be priced against a 256 GB one, and "the XM5 in black" must never be
+compared against "the XM5 in silver". The Product Detective establishes the
+variant and its distinguishing attributes once, and the four research agents
+reuse that result instead of each working it out again.
+
+Questions 2–5 do not depend on each other, so they run at the same time.
+
+---
+
+## The honesty mechanism
+
+A buying recommendation is only worth reading if the evidence behind it is real.
+BuyWise does not ask a model to "be careful" — it makes fabrication
+mechanically impossible at four checkpoints.
+
+### 1. Only a tool can mint a source id
+
+Every research tool writes to a global source catalogue and gets back a short
+id (`s1`, `s2`, …). The ids are minted by the ledger, never by a model. Agents
+cite those ids in their structured output; they cannot mint one themselves.
+
+```
+tool call ──► lib/sources.ts ──► catalog_sources table ──► id "s7"
+                                                            │
+agent output cites "s7" ◄──────────────────────────────────┘
+```
+
+### 2. Every citation is validated before the report is stored
+
+The orchestrator collects every id the report cites and checks it against the
+catalogue. Unknown ids — the shape a hallucinated citation takes — are dropped,
+and the count of dropped citations is recorded on the run.
+
+`lib/report.ts` → `pruneSourceIds()`
+
+### 3. Any URL in prose that no tool returned is removed
+
+Agents write prose as well as structured fields. A URL that appears in a
+sentence but not in the catalogue was written from memory, so it is stripped
+and replaced with a visible marker.
+
+`lib/report.ts` → `stripUnverifiedUrls()`
+
+### 4. An offer that cannot be tied to a source page loses its "verified" flag
+
+The offer stays — it may well be a real listing — but it is marked unverified
+and the report says how many offers were demoted and why.
+
+`lib/report.ts` → `verifyOfferUrls()`
+
+### What this means in practice
+
+- A price that cannot be parsed is **absent**, not zero and not guessed.
+  `parsePrice()` in `lib/parsers.ts` rejects anything it would have to infer —
+  `"Free delivery in 2-4 days"` is not a $2 shipping cost, and a European
+  `"1.234,56"` is not $1.23.
+- A missing fact is **named**, not replaced. Every agent has an honest fallback
+  (`emptyPrices()`, `emptyReviews()`, `emptyReality()`, `emptyAlternatives()`,
+  `emptyDecision()`) that produces a valid section explaining what is missing.
+- A review is **never** automatically labelled fake. The Reality Checker is
+  instructed to compare *test conditions* before calling two sources a
+  contradiction.
+- A confidence score is always accompanied by what would change it.
+
+---
+
+## Architecture
+
+```
+┌─────────────────────────────────────────────────────────────────┐
+│  Browser — Next.js 16 App Router (light theme, React 19)        │
+│  landing · research workspace · report · history                 │
+└───────────────────────────┬─────────────────────────────────────┘
+                            │  fetch (no API key ever reaches here)
+┌───────────────────────────▼─────────────────────────────────────┐
+│  eve/next — hosts the agent service, proxies /eve/v1/*          │
+│                                                               │
+│  agent/channels/research.ts                                    │
+│    POST /eve/v1/research/runs                                   │
+│      · rate limit · URL validation · concurrency cap            │
+│      · creates an eve session (the run id IS the session id)   │
+│      · supervises the run to its end                            │
+└───────────────────────────┬─────────────────────────────────────┘
+                            │
+┌───────────────────────────▼─────────────────────────────────────┐
+│  eve — durable agent runtime                                    │
+│                                                               │
+│  Root agent ──► research-product (workflow tool)                │
+│                    │                                            │
+│                    ├─► Product Detective                         │
+│                    ├─► Price Hunter        ─┐                   │
+│                    ├─► Review Investigator  ─┤  run in parallel  │
+│                    ├─► Reality Checker      ─┤                   │
+│                    ├─► Alternative Finder   ─┘                   │
+│                    └─► Decision Agent (reads the other five)    │
+└───────────────────────────┬─────────────────────────────────────┘
+                            │  AIsa REST (Bearer, server-side only)
+┌───────────────────────────▼─────────────────────────────────────┐
+│  AIsa — firecrawl scrape · firecrawl search · reddit search ·  │
+│          reddit comments · youtube search · ebay search         │
+└─────────────────────────────────────────────────────────────────┘
+
+  MiniMax ──► reasoning (MiniMax-M4) and extraction (MiniMax-M3.1-Flash)
+              via MiniMax's OpenAI-compatible endpoint
+
+  Storage ──► node:sqlite (node:sqlite DatabaseSync, WAL)
+              runs · reports · sources · events · catalog_sources
+              catalog_refs · aisa_calls
+```
+
+### Why this shape
+
+- **The browser never holds a key.** AIsa and MiniMax are called only from the
+  eve agent process. The web app talks to the agent over one internal HTTP
+  seam and knows nothing about either provider.
+- **A run id is an eve session id.** The session is created *without* running
+  a turn, and the database row is written before the message is sent. There is
+  no window in which an agent's first progress event refers to a run that does
+  not exist yet.
+- **SQLite, not a database server.** `node:sqlite` is in the Node standard
+  library. The same file is shared by the Next.js server and the eve agent
+  process, so there is no second service to run and no migration to write.
+- **No scraping of our own.** Every retrieval goes through AIsa's documented
+  APIs, which is both a robots-policy decision and a legal one.
+
+---
+
+## The six agents
+
+Each agent has one job, a small set of tools, and a schema its output must
+match. They share the Product Detective's result rather than re-researching it.
+
+| Agent | Model | What it does | What it must never do |
+| --- | --- | --- | --- |
+| **Product Detective** | fast | Reads the product page, establishes brand/model/variant and the specs the page actually states. | Guess a variant. Record a spec the page does not state. |
+| **Price Hunter** | fast | Finds the product at other retailers and marketplaces, prices them, checks availability. | Price a different variant. Present an estimate as verified. |
+| **Review Investigator** | fast | Reads retailer reviews, forum threads and video reviews; groups findings into recurring themes with frequency and sources. | Treat one complaint as a pattern. Summarise without quoting. |
+| **Reality Checker** | reasoning | Checks the marketing claims against independent tests and documentation. | Call different test conditions a contradiction. Label a review fake. |
+| **Alternative Finder** | fast | Finds products that compete with this one for the same buyer, and prices them. | List something in the same category that does not compete. |
+| **Decision Agent** | reasoning | Reads the other five and produces the verdict, risks and gaps. | State a price, rating or statistic that is not in the findings. |
+
+The Reality Checker and the Decision Agent — the two that have to *adjudicate*
+rather than extract — run on the **reasoning** model. The other four run on the
+**fast** model. That split is the main cost lever in the system.
+
+---
+
+## Getting started
+
+### Requirements
+
+- **Node.js 22.13 or newer** — `node:sqlite` is used for storage and needs
+  22.13+ to be available without a flag. Developed and tested on 22.16.0 and
+  26.x; both work.
+- An **AIsa** API key — <https://aisa.one>
+- A **MiniMax** API key — <https://platform.minimax.io>
+
+### Install
+
+```bash
+git clone https://github.com/Joystonm/buywise.git
+cd buywise
+npm install
+```
+
+### Configure
+
+```bash
+cp .env.example .env.local
+```
+
+Then fill in the two keys in `.env.local`:
+
+```ini
+AISA_API_KEY=your_aisa_api_key_here
+MINIMAX_API_KEY=your_minimax_api_key_here
+```
+
+`.env.local` is git-ignored. Every value in `.env.example` is a placeholder —
+no secret is committed, and no secret is read in the browser.
+
+### Run
+
+```bash
+npm run dev:web
+```
+
+`eve/next` starts the agent alongside the Next.js server and proxies
+`/eve/v1/*` to it. Open <http://localhost:3000>, paste a product link, and
+press **Research**.
+
+---
+
+## Environment variables
+
+Every variable is optional except the two keys, which have no default and
+fail loudly when missing.
+
+| Variable | Required | Default | What it does |
+| --- | --- | --- | --- |
+| `AISA_API_KEY` | **yes** | — | Bearer token for AIsa's REST API. Server-side only. |
+| `AISA_BASE_URL` | no | `https://api.aisa.one` | AIsa's REST base URL. |
+| `MINIMAX_API_KEY` | **yes** | — | Bearer token for MiniMax's OpenAI-compatible API. Server-side only. |
+| `MINIMAX_BASE_URL` | no | `https://api.minimax.io/v1` | MiniMax's base URL. |
+| `MINIMAX_REASONING_MODEL` | no | `MiniMax-M4` | The model the Reality Checker and Decision Agent use. Set to `MiniMax-M3` for the previous generation. |
+| `MINIMAX_FAST_MODEL` | no | `MiniMax-M3.1-Flash` | The model the extraction agents use. |
+| `DATABASE_PATH` | no | `./data/buywise.db` | The SQLite file, relative to the repository root. |
+| `AISA_MAX_PRICE_PER_REQUEST_USD` | no | `0.25` | Cap sent to AIsa as `X-AISA-Max-Price-USD` on each request. |
+| `AISA_MAX_PRICE_PER_RUN_USD` | no | `1.50` | Cap across one research run. |
+| `AISA_MAX_DAILY_USD` | no | `5.00` | Cap across one UTC day. |
+| `RATE_LIMIT_PER_MINUTE` | no | `20` | Research runs one caller may start per minute. |
+| `MAX_URL_LENGTH` | no | `2000` | The longest product link accepted. |
+
+Both the Next.js server and the eve agent read the same `.env.local` from the
+repository root. A value already present in the real environment always wins
+over the file.
+
+---
+
+## Running it
+
+```bash
+npm run dev:web      # Next.js + the eve agent service
+npm run build:web    # production build
+npm test             # the test suite
+npm run typecheck    # all three TypeScript projects
+```
+
+`npm test` compiles the test build with `tsc` and runs it under Node's
+built-in test runner. It needs no API key, no network and no running agent.
+
+---
+
+## Tests
+
+```
+tests/
+  parsers.test.ts     18 tests — response parsing against live AIsa recordings
+  evidence.test.ts     8 tests — the source ledger and citation validation
+  url-guard.test.ts   11 tests — SSRF and URL validation
+  fixtures/            trimmed recordings of real AIsa API responses
+```
+
+**The fixtures are recordings, not guesses.** Each file is a trimmed response
+from a live call to AIsa's real REST endpoint, captured on 8 December 2026 —
+see [`tests/fixtures/README.md`](tests/fixtures/README.md) for which endpoint
+each one came from and why each was kept.
+
+That matters because two of the bugs these tests pin down were only visible in
+real responses:
+
+- eBay sends shipping as a **phrase** — `"Free delivery in 2-4 days"` — so a
+  naive parser read it as $2.
+- Reddit returns a **valid response with no comments** for a permalink that
+  does not exist (`success: true`, title "Page not found", empty array). The
+  report must say "no discussion found", not fail and not invent comments.
+
+The URL guard is covered by hostile-input tests: loopback, RFC 1918, link-local
+and CGNAT addresses, IPv6 loopback and unique-local, cloud metadata hosts,
+internal suffixes, `file:`/`javascript:`/`data:` schemes, embedded credentials
+and non-standard ports are each refused with a specific reason.
+
+---
+
+## Project layout
+
+```
+buywise/
+├── agent/                     the eve agent project
+│   ├── agent.ts               root agent — one tool: research-product
+│   ├── instructions.md
+│   ├── channels/
+│   │   ├── research.ts        the REST API the web app talks to
+│   │   └── eve.ts             default eve channel
+│   ├── tools/
+│   │   └── research-product.ts  the orchestrator workflow
+│   └── subagents/             the six research agents
+│       ├── product-detective/
+│       ├── price-hunter/
+│       ├── review-investigator/
+│       ├── reality-checker/
+│       ├── alternative-finder/
+│       └── decision-agent/
+│       └── */tools/           each agent's own tools
+│
+├── lib/                       shared, framework-free code
+│   ├── aisa.ts                the AIsa client
+│   ├── parsers.ts             pure response parsers (no I/O)
+│   ├── evidence.ts            the source ledger — the anti-fabrication core
+│   ├── sources.ts             the catalogue, backed by SQLite
+│   ├── db.ts                  schema and queries (node:sqlite)
+│   ├── schemas.ts             zod schemas for every structured output
+│   ├── report.ts              fallbacks and the integrity pass
+│   ├── url-guard.ts           SSRF and URL validation
+│   ├── spend.ts               per-request / per-run / per-day caps
+│   ├── rate-limit.ts
+│   ├── structured.ts          structured-output extraction and repair
+│   ├── model.ts               MiniMax models for eve
+│   └── env.ts                 every secret, read from the environment
+│
+├── apps/web/                  the Next.js app
+│   ├── app/page.tsx           landing
+│   ├── app/research/[runId]/  the research workspace
+│   ├── app/report/[runId]/    the research report
+│   ├── app/history/           research history
+│   └── app/_components/
+│
+├── tests/                     the test suite and its fixtures
+├── docs/
+│   ├── architecture.md
+│   ├── demo-script.md
+│   ├── launch-post.md
+│   └── screenshots/
+├── .env.example               placeholders only
+└── package.json
+```
+
+---
+
+## API
+
+The web app talks to the agent service over four routes. All of them live
+behind the eve/next proxy, so they are same-origin from the browser's point of
+view.
+
+| Method | Route | What it does |
+| --- | --- | --- |
+| `POST` | `/eve/v1/research/runs` | Start a run. Body: `{ "productUrl": "..." }`. Returns `202` with `{ runId, status }`. |
+| `GET` | `/eve/v1/research/runs` | List recent runs, newest first. |
+| `GET` | `/eve/v1/research/runs/:runId` | Run status plus its event stream. |
+| `GET` | `/eve/v1/research/runs/:runId/report` | The finished report. `404` if there isn't one. |
+| `DELETE` | `/eve/v1/research/runs/:runId` | Cancel a running run and delete its record. |
+
+Example:
+
+```bash
+curl -X POST http://localhost:3000/eve/v1/research/runs \
+  -H 'Content-Type: application/json' \
+  -d '{"productUrl":"https://electronics.sony.com/audio/headphones/headband/p/wh1000xm5-b"}'
+```
+
+---
+
+## Cost and rate controls
+
+The spec asked for sensible token usage, not a demonstration of multi-agent
+fan-out. Three things keep the cost down:
+
+1. **The Product Detective's result is reused.** The four research agents are
+   handed the identity block; they do not each identify the product again.
+2. **Independent work runs in parallel**, so a run's wall-clock time is the
+   slowest agent, not the sum of all six.
+3. **The fast model does the extraction.** Only the Reality Checker and the
+   Decision Agent — the two that have to adjudicate — run on the reasoning
+   model.
+
+On top of that, every AIsa call is bounded three ways:
+
+- a per-request cap, sent to AIsa as `X-AISA-Max-Price-USD`;
+- a per-run cap and a per-UTC-day cap, enforced locally;
+- an `Idempotency-Key` on every call, so a retry cannot double-charge.
+
+A run that keeps searching cannot drain the day's budget on its own. Every
+call's cost is recorded in the `aisa_calls` table and attributed to its run,
+and the run's total cost is shown in the interface.
+
+---
+
+## Security
+
+- **No secret ever reaches the browser.** AIsa and MiniMax are called only
+  from the server-side agent process.
+- **`.env.example` contains placeholders only**, and `.env.local` is
+  git-ignored.
+- **Every URL is validated before it is forwarded** — SSRF guard covering
+  loopback, private, link-local, CGNAT and multicast ranges, IPv6 equivalents,
+  cloud metadata hosts, internal suffixes, non-`http(s)` schemes, embedded
+  credentials and non-standard ports.
+- **The web API is rate-limited** per caller, and caps concurrent research runs.
+- **All upstream calls have a timeout** (45s) and bounded retries (429 and 5xx
+  only — a budget limit is never retried).
+- **Logs contain no user data.** A submitted URL is a product link, and only
+  the product link and the run's own identifiers are recorded.
+
+---
+
+## Screenshots
+
+| | |
+| --- | --- |
+| ![Landing](docs/screenshots/landing.png) | ![History](docs/screenshots/history.png) |
+| The landing page — the product URL input is the only thing on it. | Research history, with the verdict, cost and source count of every past run. |
+
+*Screenshots of the research workspace and the report are not included yet,
+because they have to come from a completed run and there has not been one.
+See [What is not done yet](#what-is-not-done-yet).*
+
+---
+
+## Demo video script
+
+The full script is in [`docs/demo-script.md`](docs/demo-script.md). In short,
+it is 90 seconds:
+
+1. **0:00–0:10** — the landing page, one input, one button.
+2. **0:10–0:20** — paste a product link and press **Research**.
+3. **0:20–0:50** — the workspace, showing the six agents starting, the pages
+   they read and the searches they run, in real time.
+4. **0:50–1:15** — the report: price comparison with verified and estimated
+   prices marked apart, recurring review themes with their frequency, the claim
+   check, the alternatives, and the verdict.
+5. **1:15–1:30** — scroll to the sources, and open one to show the receipt.
+
+---
+
+## What is not done yet
+
+Stated plainly, because a demo that hides its gaps is not worth much.
+
+- **The full research path has not been run end to end.** It needs
+  `AISA_API_KEY` and `MINIMAX_API_KEY` in `.env.local`. Every individual
+  component has been exercised — the AIsa endpoints were called live and their
+  real responses are the test fixtures; the MiniMax credential path was
+  exercised and shown to fail correctly when the key is absent, with the run
+  marked `failed` and the reason recorded, and no report written — but the
+  assembled pipeline has not yet produced a report from a real product link.
+- **The screenshots of the research workspace and the report** are therefore
+  not yet captured from a completed run. They are the first thing to add once
+  the keys are in place.
+- **Multi-region pricing is not modelled.** Prices are compared in the
+  currency the retailer shows; there is no currency conversion.
+- **eBay's own search endpoint is used for marketplace listings** rather than
+  eBay's Browse API, because that is what AIsa documents. This means eBay
+  results carry the same match-confidence caveat as any other marketplace hit.
+
+---
+
+## License
+
+MIT.

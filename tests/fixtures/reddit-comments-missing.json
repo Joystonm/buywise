@@ -1,0 +1,36 @@
+{
+  "success": true,
+  "credits_charged": 1,
+  "post": {
+    "id": "1c0xq0p",
+    "author": null,
+    "author_fullname": null,
+    "subreddit": "headphones",
+    "title": "Page not found",
+    "selftext": null,
+    "selftext_html": null,
+    "downs": 0,
+    "name": "t3_1c0xq0p",
+    "upvote_ratio": null,
+    "ups": 0,
+    "total_awards_received": 0,
+    "score": 0,
+    "created": null,
+    "created_utc": null,
+    "created_at_iso": null,
+    "num_comments": 0,
+    "url": "https://www.reddit.com/r/headphones/comments/1c0xq0p/",
+    "permalink": "/r/headphones/comments/1c0xq0p/",
+    "subreddit_subscribers": null,
+    "is_video": false,
+    "archived": false,
+    "locked": false,
+    "over_18": false,
+    "spoiler": false
+  },
+  "comments": [],
+  "more": {
+    "has_more": false,
+    "cursor": null
+  }
+}

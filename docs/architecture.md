@@ -1,0 +1,373 @@
+# BuyWise — architecture
+
+This document explains how BuyWise is put together and why. The
+[README](../README.md) covers what it does and how to run it.
+
+---
+
+## 1. The shape of the problem
+
+A user pastes a product URL. From that single fact, BuyWise has to work out:
+
+1. **What the product is**, exactly — including which variant, because
+   products are sold in variants that differ in ways that change the price
+   completely.
+2. **What it costs** everywhere it is sold, without confusing a near-miss for
+   a match.
+3. **What owners report** about it in their own words, separated into what one
+   person said and what many people said.
+4. **Whether the claims survive** independent testing.
+5. **What the alternatives are**, and what they cost.
+6. **What to do.**
+
+Steps 2–5 all depend on step 1. Steps 2–5 do not depend on each other. That
+single observation fixes the shape of the whole system.
+
+---
+
+## 2. Processes
+
+BuyWise is two processes and one file.
+
+```
+process 1:  Next.js 16 (apps/web)
+            serves the UI, proxies /eve/v1/* to process 2
+                            │
+process 2:  eve agent service
+            hosts the six agents, calls AIsa and MiniMax
+                            │
+            process 3:  neither — node:sqlite is a library, not a server
+                        both processes open the same file
+```
+
+`eve/next`'s `withEve()` starts the agent service alongside Next.js and
+proxies the agent's routes, so the browser only ever sees one origin.
+
+The SQLite file is the only shared state. `node:sqlite`'s `DatabaseSync` runs
+in WAL mode, so the Next.js process can read a run's status while the agent
+process is still writing it.
+
+---
+
+## 3. The seam between the web app and the agent
+
+`agent/channels/research.ts` is the only route the browser talks to. It owns
+everything the client must not be trusted with.
+
+**Starting a run.** The handler:
+
+1. rate-limits the caller (`lib/rate-limit.ts`);
+2. reads and validates the body, then validates the URL (`lib/url-guard.ts`);
+3. checks that fewer than three runs are in flight;
+4. creates an eve session *without* running a turn;
+5. writes the database row and the first event;
+6. sends the message that starts the research;
+7. returns `202` with the run id.
+
+Step 4 is the important one. The session is created first and the row is
+written second, so the run exists in the database before any agent can report
+progress against it. There is no window in which an agent's first event refers
+to a run that does not exist yet.
+
+**The run id is the session id.** Nothing else is needed to correlate the two.
+
+**Supervision.** `supervise()` waits on the delivery. If the turn ends without
+a report — because the model answered in prose instead of calling the tool, or
+because the tool threw — the run is marked `failed` with the reason. A run is
+never left showing a spinner forever. A run that has been "running" for more
+than thirty minutes is treated as abandoned and marked as such on the next
+read.
+
+---
+
+## 4. The orchestrator
+
+`agent/tools/research-product.ts` is a `defineWorkflowTool`, so it runs inside
+eve's durable workflow runtime rather than as a plain tool call.
+
+```
+yield "identifying"  ──►  Product Detective
+                          │
+yield "researching"  ──►  ├─► Price Hunter        ─┐
+                          ├─► Review Investigator  ─┤  Promise.all
+                          ├─► Reality Checker      ─┤
+                          └─► Alternative Finder   ─┘
+                                     │
+yield "deciding"      ──►  Decision Agent  ◄── findings + source digest
+                                     │
+                              the integrity pass
+                                     │
+                                 report
+```
+
+### Steps, and why they matter
+
+eve's workflow runtime replays a workflow body deterministically. Anything
+non-deterministic — the clock, randomness, `process.env`, the database — has to
+live in a **step**. The orchestrator follows that rule strictly:
+
+| In the workflow body | In a step |
+| --- | --- |
+| agent calls | `loadTarget` (reads the run row) |
+| `yield` progress | `note` (writes an event) |
+| assembling the report | `collectEvidence` (resolves source ids) |
+| — | `finalize` (the integrity pass, then the write) |
+| — | `nowIso`, `markFailed` |
+
+This is not decoration: it is what makes a run resumable and what makes the
+progress the interface shows a record of what actually happened, rather than a
+guess.
+
+### Asking an agent for structured output
+
+`askAgent()` requests structured output with the agent's schema. It does not
+assume it arrived:
+
+1. If the turn completed and the output matches the schema — use it.
+2. If the turn was cancelled — stop; that is not an error to retry.
+3. Otherwise — ask once more, in plain JSON, and parse that.
+4. If that also fails — return `null` and let the caller record the gap.
+
+There is no third path. When an agent fails, its section is empty and says
+why. It is never filled with a plausible-looking guess.
+
+---
+
+## 5. The agents
+
+Each subagent is an eve agent with `tool: false` — the built-in copy-agent
+tool is hidden — and a small set of authored tools under its own
+`tools/` directory.
+
+| Agent | Model | Tools |
+| --- | --- | --- |
+| Product Detective | fast | `read-product-page`, `search-product-details` |
+| Price Hunter | fast | `search-prices`, `read-retailer-page`, `find-marketplace-listings` |
+| Review Investigator | fast | `find-review-pages`, `read-review-page`, `find-forum-threads`, `read-forum-thread`, `find-video-reviews` |
+| Reality Checker | reasoning | `search-claim-evidence`, `read-claim-source` |
+| Alternative Finder | fast | `search-alternatives`, `read-candidate-page`, `find-marketplace-listings` |
+| Decision Agent | reasoning | *(none — it reads the other agents' findings)* |
+
+The Decision Agent has no tools on purpose. It reasons over a structured
+digest of the other five agents' output and the sources behind it. Giving it
+retrieval tools would let it go and find a different, conflicting story
+instead of adjudicating the one it was given.
+
+### Sharing instead of re-researching
+
+`identityBlock()` renders the Product Detective's result — canonical name,
+brand, model, category, variant label, distinguishing attributes, the specs
+the page stated, and what is still unresolved — into the message for each
+research agent.
+
+So the four parallel agents know *which* product they are pricing, checking
+and reviewing without each one going back to the product page to work it out.
+That is both cheaper and more consistent: one agent's reading of the variant
+is the one the whole report uses.
+
+### The tools are the only writers
+
+Every research tool follows the same shape:
+
+```ts
+export async function readPage(url, kind, runId) {
+  const validation = validateProductUrl(url);
+  if (!validation.ok) throw new Error(validation.reason);
+
+  note(runId, "Read a page", validation.normalized);
+  const page = await scrapePage(validation.normalized, runId);
+
+  const source = registerSource({ url: page.url, title: page.title, ... }, runId);
+  return { ...page, source: toRef(source) };
+}
+```
+
+The tool registers the source and returns its catalogue id. The agent cites
+that id. The agent never writes to the catalogue, and never invents an id.
+
+---
+
+## 6. The evidence system
+
+This is the part that makes the no-fabrication promise mechanical rather than
+aspirational.
+
+### The catalogue
+
+`lib/sources.ts` writes to the `catalog_sources` table. Each row carries the
+URL, title, site, kind, retrieval timestamp, and whatever the tool returned —
+price, currency, rating, review count, snippet — plus the name of the tool
+that produced it.
+
+`lib/evidence.ts` provides the ledger used for validation. It is
+dependency-free and pure, which is what makes it directly testable:
+
+- **ids are minted by the ledger**, in order, as `s1`, `s2`, …;
+- **a URL is never catalogued twice** — the normalised URL (fragment dropped,
+  tracking parameters stripped) is the key, so a page found by web search and
+  then read by the scraper is one source, not two;
+- **a repeated page is enriched, not duplicated** — a price found later fills
+  in a record that had none;
+- **`validate()` separates the ids that resolve from the ids that do not.**
+
+### The integrity pass
+
+`finalize()` in the orchestrator runs four checks before the report is
+written:
+
+```
+collectSourceIds(report)
+   └─► validateSourceIds(ids)      → kept, dropped
+        └─► pruneSourceIds(report, kept)
+             └─► stripUnverifiedUrls(report)   → value, removed[]
+                  └─► verifyOfferUrls(report)
+                       └─► completeRun(...)
+```
+
+1. **Collect** every id the report cites, in section order.
+2. **Validate** them against the catalogue. Unknown ids are dropped and the
+   count is recorded on the run — so a hallucinated citation is not merely
+   invisible, it is counted.
+3. **Prune** the dropped ids out of every section, including individual
+   pieces of theme and claim evidence.
+4. **Strip** any URL in the prose that the catalogue does not know, replacing
+   it with a visible `[link removed: no matching source]` marker.
+5. **Demote** any price offer whose URL cannot be tied to a source page: the
+   offer stays, its `verified` flag goes, and the report says how many were
+   demoted.
+
+---
+
+## 7. The AIsa client
+
+`lib/aisa.ts` is the only place that talks to AIsa.
+
+**Every endpoint was read from AIsa's published OpenAPI document**
+(`https://aisa.one/openapi.yaml`) — the path, the method, the required
+parameters and the response envelope. Nothing here is guessed.
+
+| Function | Endpoint | Used by |
+| --- | --- | --- |
+| `scrapePage` | `POST /apis/v1/firecrawl/scrape` | Product Detective, Price Hunter, Reality Checker, Alternative Finder |
+| `webSearch` | `POST /apis/v1/firecrawl/search` | Product Detective, Review Investigator, Reality Checker, Alternative Finder |
+| `redditSearch` | `GET /apis/v1/reddit/search` | Review Investigator |
+| `redditComments` | `GET /apis/v1/reddit/post/comments` | Review Investigator |
+| `youtubeSearch` | `GET /apis/v1/youtube/search` | Review Investigator |
+| `ebaySearch` | `GET /apis/v1/ebay/search` | Price Hunter, Alternative Finder |
+
+`fullTextSearch` (`GET /apis/v1/search/full`) is implemented and documented
+but **not used by any agent**: the live endpoint answered `404 not_found` on
+every attempt during testing, with and without `mkt`/`setLang`.
+
+### Parsing is separated from fetching
+
+`lib/parsers.ts` holds pure functions — no I/O, no environment, no network.
+Each API function delegates to its parser:
+
+```ts
+const response = await aisaRequest<RawEbayResponse>(...);
+return parseEbayResponse(response);
+```
+
+This is what allows the parsers to be checked against recorded live responses
+without spending anything, and it is why `tests/fixtures/` contains real
+AIsa responses rather than hand-written ones.
+
+### The parsers refuse to guess
+
+- `parsePrice()` accepts only unambiguous prices — a plain number, or a number
+  with a currency symbol or code. `"Free delivery in 2-4 days"` is rejected
+  rather than scraped for digits. `"1.234,56"` is rejected rather than guessed
+  at, because guessing which convention a retailer used would scale the price
+  by a thousand.
+- `shippingFromText()` reads `"Free delivery in 2-4 days"` as 0, and reads a
+  currency-marked amount out of `"+$8.95 delivery"` — but only when it is the
+  only amount in the phrase. `"$5 delivery + $3 handling"` is left unknown.
+- Reddit permalinks come back relative; the parser makes them absolute,
+  because the comments endpoint needs an absolute URL.
+- A comment with an empty body is dropped rather than rendered as a blank.
+
+### Budget controls
+
+Every call carries:
+
+- `X-AISA-Max-Price-USD` — the per-request cap;
+- `Idempotency-Key` — so a retry cannot double-charge;
+- a 45-second timeout;
+- up to three attempts, with exponential backoff, **only** for 429 and 5xx.
+
+Locally, `lib/spend.ts` enforces a per-run cap and a per-UTC-day cap, and
+records every call's cost in the `aisa_calls` table, attributed to its run.
+A budget limit is never retried — retrying it would only spend more time and
+more money.
+
+---
+
+## 8. MiniMax
+
+MiniMax exposes an OpenAI-compatible API at `https://api.minimax.io/v1`, so
+BuyWise reaches it through `@ai-sdk/openai-compatible`.
+
+Two models are configured in `lib/model.ts`, each with `auth.getToken` reading
+the key from the environment at call time:
+
+| Model | Default | Used by |
+| --- | --- | --- |
+| `MiniMax-M4` | `MINIMAX_REASONING_MODEL` | Reality Checker, Decision Agent |
+| `MiniMax-M3.1-Flash` | `MINIMAX_FAST_MODEL` | Product Detective, Price Hunter, Review Investigator, Alternative Finder |
+
+`MINIMAX_REASONING_MODEL=MiniMax-M3` restores the previous generation.
+
+---
+
+## 9. Storage
+
+`node:sqlite`, WAL mode, one file at `data/buywise.db` by default.
+
+| Table | What it holds |
+| --- | --- |
+| `runs` | One row per research run: the URL, the product name, the status, the verdict, the cost, the error. |
+| `reports` | The finished report, as JSON. |
+| `sources` | The sources cited by a report. |
+| `events` | The activity stream the interface shows — one row per page read, search run and agent start/finish. |
+| `catalog_sources` | The global source catalogue. The only table a research tool writes to. |
+| `catalog_refs` | Which catalogue sources belong to which run. |
+| `aisa_calls` | Every AIsa call: the endpoint, the cost, the timestamp, the run. |
+
+`events` is what makes the research workspace honest: the activity shown is a
+record of calls that actually happened, not a progress bar with a number on it.
+There are no invented percentages anywhere in the interface.
+
+---
+
+## 10. The interface
+
+Four pages, one light theme, no chat box.
+
+| Page | What it is for |
+| --- | --- |
+| `/` | The landing page. The product URL input is the primary interaction; everything else is subordinate to it. |
+| `/research/[runId]` | The research workspace. Shows the agents' real activity as it happens — the pages read, the searches run — and links to the report when it is ready. |
+| `/report/[runId]` | The report. One section per agent, with the price comparison, the review themes, the claim check, the alternatives and the verdict. Every fact links to its source. |
+| `/history` | Past runs, with their verdict, cost, duration and source count. |
+
+Two presentation rules carry most of the design weight:
+
+- **Verified and estimated are visually distinct.** A price read from a
+  retailer page is marked verified; a price inferred from a snippet or a
+  listing is marked estimated and says so.
+- **Missing data is visible.** A section with nothing in it says why, and
+  lists what could not be established. It does not render as an empty card.
+
+---
+
+## 11. Deliberate non-goals
+
+- **No scraping of our own.** Everything goes through AIsa's documented APIs.
+- **No second database, no queue, no cache service.** SQLite and the agent
+  runtime are enough.
+- **No chat interface.** The user pastes a link and reads a report. A chat
+  box would suggest a different product.
+- **No percentage-based progress.** The interface shows what the agents did,
+  not a number that ticks up.
+- **No agent whose only purpose is to exist.** Six agents, six jobs.

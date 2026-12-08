@@ -1,0 +1,231 @@
+@import "tailwindcss";
+
+/*
+ * BuyWise design tokens.
+ *
+ * The palette is deliberately quiet: a warm paper background, ink for text,
+ * and one brand hue. The only other colour in the product is the verdict
+ * colour, which is reserved for meaning — a reader should never have to guess
+ * whether a green pill means "good" or "just a category".
+ *
+ * Light is the default. Dark is a choice the reader makes, not a fallback
+ * the operating system imposes.
+ */
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+
+  --color-brand: var(--brand);
+  --color-brand-foreground: var(--brand-foreground);
+  --color-brand-soft: var(--brand-soft);
+  --color-sunken: var(--sunken);
+
+  --color-verdict-buy: var(--verdict-buy);
+  --color-verdict-caution: var(--verdict-caution);
+  --color-verdict-wait: var(--verdict-wait);
+  --color-verdict-skip: var(--verdict-skip);
+  --color-verdict-unknown: var(--verdict-unknown);
+
+  --font-sans: var(--font-sans);
+  --font-mono: var(--font-mono);
+  --font-display: var(--font-display);
+}
+
+:root {
+  color-scheme: light;
+
+  --background: oklch(0.985 0.0016 92);
+  --foreground: oklch(0.19 0.004 265);
+  --card: oklch(1 0 0);
+  --card-foreground: oklch(0.19 0.004 265);
+  --popover: oklch(1 0 0);
+  --popover-foreground: oklch(0.19 0.004 265);
+  --primary: oklch(0.19 0.004 265);
+  --primary-foreground: oklch(0.985 0.0016 92);
+  --secondary: oklch(0.958 0.0025 92);
+  --secondary-foreground: oklch(0.19 0.004 265);
+  --muted: oklch(0.958 0.0025 92);
+  --muted-foreground: oklch(0.53 0.008 265);
+  --accent: oklch(0.958 0.0025 92);
+  --accent-foreground: oklch(0.19 0.004 265);
+  --destructive: oklch(0.55 0.19 27);
+  --border: oklch(0.906 0.0035 92);
+  --input: oklch(0.906 0.0035 92);
+  --ring: oklch(0.55 0.13 265);
+
+  --brand: oklch(0.52 0.155 265);
+  --brand-foreground: oklch(0.99 0.002 92);
+  --brand-soft: oklch(0.958 0.018 265);
+  --sunken: oklch(0.972 0.002 92);
+
+  --verdict-buy: oklch(0.53 0.13 155);
+  --verdict-caution: oklch(0.66 0.13 68);
+  --verdict-wait: oklch(0.53 0.11 250);
+  --verdict-skip: oklch(0.55 0.19 27);
+  --verdict-unknown: oklch(0.52 0.008 265);
+
+  --radius: 0.75rem;
+}
+
+[data-theme="dark"] {
+  color-scheme: dark;
+
+  --background: oklch(0.16 0.004 265);
+  --foreground: oklch(0.96 0.002 92);
+  --card: oklch(0.205 0.005 265);
+  --card-foreground: oklch(0.96 0.002 92);
+  --popover: oklch(0.205 0.005 265);
+  --popover-foreground: oklch(0.96 0.002 92);
+  --primary: oklch(0.96 0.002 92);
+  --primary-foreground: oklch(0.19 0.004 265);
+  --secondary: oklch(0.26 0.006 265);
+  --secondary-foreground: oklch(0.96 0.002 92);
+  --muted: oklch(0.26 0.006 265);
+  --muted-foreground: oklch(0.68 0.008 265);
+  --accent: oklch(0.26 0.006 265);
+  --accent-foreground: oklch(0.96 0.002 92);
+  --destructive: oklch(0.68 0.17 25);
+  --border: oklch(1 0 0 / 11%);
+  --input: oklch(1 0 0 / 14%);
+  --ring: oklch(0.62 0.12 265);
+
+  --brand: oklch(0.72 0.13 265);
+  --brand-foreground: oklch(0.17 0.01 265);
+  --brand-soft: oklch(0.27 0.03 265);
+  --sunken: oklch(0.185 0.004 265);
+
+  --verdict-buy: oklch(0.72 0.14 155);
+  --verdict-caution: oklch(0.78 0.13 72);
+  --verdict-wait: oklch(0.72 0.1 250);
+  --verdict-skip: oklch(0.7 0.16 25);
+  --verdict-unknown: oklch(0.66 0.008 265);
+}
+
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
+
+/* Not inline: font utilities must read the variables so each host's font loader can override them. */
+@theme {
+  --font-sans: "Geist", "Geist Fallback", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "Geist Mono", "Geist Mono Fallback", ui-monospace, monospace;
+  --font-display: "Newsreader", "Newsreader Fallback", ui-serif, Georgia, serif;
+}
+
+* {
+  border-color: var(--border);
+}
+
+html {
+  height: 100%;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  scroll-behavior: smooth;
+}
+
+body {
+  min-height: 100%;
+  margin: 0;
+  background: var(--background);
+  color: var(--foreground);
+  font-family: var(--font-sans);
+  font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+}
+
+button,
+input,
+textarea {
+  font: inherit;
+}
+
+::selection {
+  background: var(--brand-soft);
+  color: var(--foreground);
+}
+
+/* A quiet, consistent focus ring. */
+:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+
+/*
+ * Motion.
+ *
+ * Everything is short, small and one-directional. The interface is mostly
+ * text, so the animation budget goes to entrances and to the one moment that
+ * genuinely takes time — the research itself.
+ */
+
+@keyframes bw-fade-up {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes bw-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes bw-breathe {
+  0%,
+  100% {
+    opacity: 0.35;
+    transform: scale(0.86);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@utility animate-fade-up {
+  animation: bw-fade-up 0.5s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@utility animate-fade-in {
+  animation: bw-fade-in 0.4s ease-out both;
+}
+
+@utility animate-breathe {
+  animation: bw-breathe 1.8s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+  }
+}

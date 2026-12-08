@@ -1,0 +1,72 @@
+{
+  "search_metadata": {
+    "total_results": 60,
+    "search_time": 0.42
+  },
+  "search_information": {
+    "displayed_sold_items": false,
+    "total_items": 60
+  },
+  "organic_results": [
+    {
+      "title": "Sony WH1000XM5/B Wireless Noise Canceling Bluetooth Headphones Over-Ear Style",
+      "link": "https://www.ebay.com/itm/278359701353",
+      "price": "$179.99",
+      "condition": "Certified - Refurbished",
+      "seller": {
+        "name": "secondipity",
+        "reviews": 157400,
+        "positive_feedback_percent": 99.8,
+        "thumbnail": "https://i.ebayimg.com/00/z/y1QAAOxyUylTS6EI/$_13.png"
+      },
+      "shipping": "Free delivery in 2-4 days",
+      "extracted_price": 179.99
+    },
+    {
+      "title": "Sony WH-1000XM6 The Best Wireless Noise Canceling Over-Ear Headphone Bluetooth",
+      "link": "https://www.ebay.com/itm/267846060563",
+      "price": "$299.99",
+      "condition": "Certified - Refurbished",
+      "seller": {
+        "name": "secondipity",
+        "reviews": 157400,
+        "positive_feedback_percent": 99.8
+      },
+      "shipping": "Free delivery in 2-4 days",
+      "extracted_price": 299.99
+    },
+    {
+      "title": "Genuine Sony WH-1000XM5 Wireless Noise Canceling Headphones - Black",
+      "link": "https://www.ebay.com/itm/257203712796",
+      "price": "$138.56",
+      "original_price": "$148.99",
+      "condition": "Pre-Owned",
+      "seller": {
+        "name": "vidarangkar-2008",
+        "reviews": 18800,
+        "positive_feedback_percent": 99.6
+      },
+      "shipping": "+$8.95 delivery",
+      "extracted_price": 138.56,
+      "extracted_original_price": 148.99,
+      "extracted_shipping": 8.95
+    },
+    {
+      "title": "Sony WH-ULT900N/W ULT WEAR Over-Ear Noise Canceling Wireless Headphones",
+      "link": "https://www.ebay.com/itm/267780728641",
+      "price": "$139.99",
+      "condition": "Certified - Refurbished",
+      "seller": {
+        "name": "secondipity",
+        "reviews": 157400,
+        "positive_feedback_percent": 99.8
+      },
+      "shipping": "Free delivery in 2-4 days",
+      "extracted_price": 139.99
+    }
+  ],
+  "pagination": {
+    "current": 1,
+    "total": 1
+  }
+}
