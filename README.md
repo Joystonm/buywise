@@ -197,6 +197,25 @@ means recurring among sources the report can actually name.
 - **No scraping of our own.** Every retrieval goes through AIsa's documented
   APIs, which is both a robots-policy decision and a legal one.
 
+### Verified against the vendors' own documentation
+
+No endpoint, model id or request format in this project was written from
+memory. On 8 December 2026:
+
+- **AIsa** — AIsa's published OpenAPI document was downloaded and parsed. Every
+  path, method, parameter name and enum value BuyWise sends was read out of it
+  (including `proxy: "basic"` for the scrape, `engine=youtube` and
+  `engine=ebay_search`, and `include_related_results` being the *string*
+  `"true"`). `docs/architecture.md` §9 records the whole table.
+- **MiniMax** — the model ids (`MiniMax-M4`, `MiniMax-M3.1-Flash`,
+  `MiniMax-M3`), the base URL, the `/v1/chat/completions` path and the
+  `Authorization: Bearer` header all come from MiniMax's API reference. A live
+  probe confirmed the endpoint and the header.
+- **eve** — the way an agent is asked for structured output was read out of
+  eve's source: eve registers a tool named `eve__reply` whose input schema is
+  the requested schema, rather than asking the provider for `response_format`.
+  So the only thing MiniMax has to do here is tool calls.
+
 ---
 
 ## The six agents

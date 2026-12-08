@@ -259,7 +259,9 @@ three URLs with no API key, no network and no database — see
 
 **Every endpoint was read from AIsa's published OpenAPI document**
 (`https://aisa.one/openapi.yaml`) — the path, the method, the required
-parameters and the response envelope. Nothing here is guessed.
+parameters and the response envelope. Nothing here is guessed. The document was
+downloaded and parsed again on 8 December 2026, and §9 records exactly what
+BuyWise sends against what the document publishes.
 
 | Function | Endpoint | Used by |
 | --- | --- | --- |
@@ -333,9 +335,55 @@ the key from the environment at call time:
 
 `MINIMAX_REASONING_MODEL=MiniMax-M3` restores the previous generation.
 
+### How an agent is asked for a structured result
+
+This was read out of eve's own source rather than assumed. eve does **not** ask
+the provider for `response_format` — it registers a tool named `eve__reply`
+whose input schema *is* the requested schema, and the turn ends when the model
+calls it (`node_modules/eve/dist/src/harness/final-output.js`). So the only
+capability BuyWise needs from MiniMax here is tool calling, which the
+OpenAI-compatible API provides.
+
+It also makes the fallback path meaningful rather than decorative: if the model
+answers in prose instead of calling the tool, `lib/structured.ts` finds the JSON
+inside the reply — fenced, embedded in a sentence, or as the whole reply — and
+if there is no JSON at all, that section of the report is left empty and says
+so. It is never filled in with something plausible.
+
 ---
 
-## 9. Storage
+## 9. What was verified, and when
+
+Nothing here was written from memory of an API. On **8 December 2026** the
+following was checked against the vendors' own published documents.
+
+**AIsa.** The published OpenAPI document (`https://aisa.one/openapi.yaml`,
+31 MB) was downloaded and parsed. Every path, method, parameter name and enum
+value BuyWise sends was read out of it:
+
+| What BuyWise sends | What the document says |
+| --- | --- |
+| `POST /apis/v1/firecrawl/scrape` — `{url, proxy: "basic", formats: ["markdown"]}` | the body requires `url` and `proxy`; `proxy` has the single permitted value `basic`; `formats` permits `["markdown"]` |
+| `POST /apis/v1/firecrawl/search` — `{query, limit}` | the body requires `query`; `limit` defaults to 10 |
+| `GET /apis/v1/reddit/search` — `query, limit, sort=relevance, timeframe=all, filter=posts` | `filter` is `comments` or `posts`; the description carries the provider's own enums for `sort` (`relevance`, `new`, `top`, `comment_count`) and `timeframe` (`all`, `day`, `week`, `month`, `year`) |
+| `GET /apis/v1/reddit/post/comments` — `url` | the query takes `url` |
+| `GET /apis/v1/youtube/search` — `engine=youtube, q, gl, hl` | `engine` must be `youtube`; `q` is required |
+| `GET /apis/v1/ebay/search` — `engine=ebay_search, q, country=US, include_related_results=true, sort_by=price_low_to_high` | `engine` must be `ebay_search`; `country` is a list of country codes containing `US`; `include_related_results` is the string `true`; `sort_by` permits `price_low_to_high` |
+| `GET /apis/v1/search/full` — `q, count` | `q` is required |
+
+**MiniMax.** The model ids, the base URL, the endpoint and the auth header
+come from MiniMax's own API reference
+(`platform.minimax.io/docs/api-reference/text-post`): `MiniMax-M4`,
+`MiniMax-M3.1-Flash` and `MiniMax-M3` are the documented request models; the
+base URL is `https://api.minimax.io/v1`; the chat endpoint is
+`/v1/chat/completions`; the key travels in the `Authorization: Bearer` header.
+A live probe of that endpoint confirmed the path and the header together — it
+answered `401 login fail: Please carry the API secret key in the 'Authorization'
+field of the request header (1004)`.
+
+---
+
+## 10. Storage
 
 `node:sqlite`, WAL mode, one file at `data/buywise.db` by default.
 
@@ -355,7 +403,7 @@ There are no invented percentages anywhere in the interface.
 
 ---
 
-## 10. The interface
+## 11. The interface
 
 Four pages, one light theme, no chat box.
 
@@ -376,7 +424,7 @@ Two presentation rules carry most of the design weight:
 
 ---
 
-## 11. Deliberate non-goals
+## 12. Deliberate non-goals
 
 - **No scraping of our own.** Everything goes through AIsa's documented APIs.
 - **No second database, no queue, no cache service.** SQLite and the agent

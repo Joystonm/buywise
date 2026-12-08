@@ -8,7 +8,8 @@
  * Every endpoint below was read from AIsa's published OpenAPI document
  * (https://aisa.one/openapi.yaml) — the paths, the HTTP methods, the required
  * parameters and the response envelopes. Do not guess parameters; check the
- * document first.
+ * document first. It was downloaded and parsed again on 8 December 2026, and
+ * docs/architecture.md §9 records what is sent against what it publishes.
  *
  * Every call is bounded three ways: a per-request price cap sent to AIsa, a
  * daily spend cap enforced here, and an idempotency key so a retry cannot
