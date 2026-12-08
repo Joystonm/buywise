@@ -120,6 +120,11 @@ export function validateProductUrl(raw: string): UrlValidation {
     if (unsafe) {
       return { ok: false, reason: "Links to private or local addresses cannot be researched." };
     }
+  } else if (!hostname.includes(".")) {
+    // A single-label host ("not-a-url") is not a public DNS name. Accepting it
+    // would start a run that spends a paid upstream call on a hostname that
+    // cannot exist. IP literals are exempt — they are handled just above.
+    return { ok: false, reason: "That does not look like a product link." };
   }
   if (url.username || url.password) {
     return { ok: false, reason: "Links with embedded credentials cannot be researched." };

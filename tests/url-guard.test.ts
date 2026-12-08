@@ -84,6 +84,10 @@ test("non-standard ports are refused", () => {
 test("an empty or nonsensical link is refused with a readable reason", () => {
   assert.match(reasonFor(""), /enter a product link/i);
   assert.match(reasonFor("   "), /enter a product link/i);
+  // A single-label host is not a public DNS name; it would spend a paid
+  // upstream call on a hostname that cannot exist.
+  assert.match(reasonFor("not-a-url"), /product link/i);
+  assert.match(reasonFor("not-a-url/product/1"), /product link/i);
 });
 
 test("an over-long link is refused", () => {
