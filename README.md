@@ -273,6 +273,12 @@ MINIMAX_API_KEY=your_minimax_api_key_here
 `.env.local` is git-ignored. Every value in `.env.example` is a placeholder —
 no secret is committed, and no secret is read in the browser.
 
+The keys are read lazily, at the moment a run needs them, so the app still
+starts and the pages still render without them — a research run is what fails,
+and it fails with the reason recorded. **Restart the dev server after you add
+or change `.env.local`**: the Next.js server and the eve agent process both
+read the file when they start, not on every request.
+
 ### Run
 
 ```bash
