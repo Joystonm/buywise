@@ -27,6 +27,7 @@ import {
   startRun,
   type RunSummary,
 } from "../../lib/db.js";
+import { env } from "../../lib/env.js";
 import { checkRateLimit } from "../../lib/rate-limit.js";
 import { spentByRun } from "../../lib/spend.js";
 import { validateProductUrl } from "../../lib/url-guard.js";
@@ -44,6 +45,19 @@ export default defineChannel({
     /* ---------------------------------------------------------------- */
 
     POST("/eve/v1/research/runs", async (request, { from, attachSession, waitUntil, requestIp }) => {
+      // Refused before anything is started or spent: with research switched
+      // off there is nothing to look up, and saying so is better than a run
+      // that fails deep inside the agent.
+      if (!env.aisaEnabled) {
+        return Response.json(
+          {
+            error:
+              "Research is switched off on this deployment (AISA_ENABLED=false). Nothing was looked up and nothing was charged.",
+          },
+          { status: 503 },
+        );
+      }
+
       const limit = checkRateLimit(`research:${requestIp ?? "anonymous"}`);
       if (!limit.allowed) {
         return Response.json(

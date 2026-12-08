@@ -93,6 +93,19 @@ export class AIsaError extends Error {
   }
 }
 
+/**
+ * Thrown when AIsa calls are switched off.
+ *
+ * It is raised before any network request is made, so no credit is spent and
+ * no upstream service is contacted.
+ */
+export class AIsaDisabledError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "AIsaDisabledError";
+  }
+}
+
 export type AIsaCallOptions = {
   /** Query string parameters (GET). */
   query?: Record<string, string | number | boolean | undefined>;
@@ -150,6 +163,14 @@ export async function aisaRequest<T>(
   path: string,
   options: AIsaCallOptions = {},
 ): Promise<T> {
+  // Checked first, before the key is read and before anything is sent: with
+  // research switched off, no upstream request is made and nothing is charged.
+  if (!env.aisaEnabled) {
+    throw new AIsaDisabledError(
+      "AIsa research calls are switched off (AISA_ENABLED=false). Nothing was looked up and nothing was charged.",
+    );
+  }
+
   const method = options.body === undefined ? "GET" : "POST";
   const url = new URL(`${env.aisaBaseUrl}${path}`);
   for (const [key, value] of Object.entries(options.query ?? {})) {

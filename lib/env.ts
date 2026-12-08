@@ -29,6 +29,16 @@ function optionalEnv(name: string, fallback: string): string {
 }
 
 export const env = {
+  /**
+   * Whether AIsa may be called at all.
+   *
+   * When this is false the app refuses to start a research run and says why,
+   * rather than starting one that would spend credit. Nothing is fetched and
+   * nothing is charged.
+   */
+  get aisaEnabled(): boolean {
+    return optionalEnv("AISA_ENABLED", "true").toLowerCase() !== "false";
+  },
   /** AIsa data API key. Server-side only. */
   get aisaApiKey(): string {
     return requireEnv("AISA_API_KEY");

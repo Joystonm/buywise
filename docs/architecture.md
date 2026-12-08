@@ -43,6 +43,16 @@ process 2:  eve agent service
 `eve/next`'s `withEve()` starts the agent service alongside Next.js and
 proxies the agent's routes, so the browser only ever sees one origin.
 
+eve 1.10's CLI — the one `eve/next` runs to start the agent — declares
+`engines.node: ">=24"` and refuses to start below it. `scripts/dev.mjs`
+therefore starts the agent itself when no Node 24 is installed: it calls eve's
+own CLI entry point (`dist/src/cli/run.js`, which is the same `runCli` the
+bootstrap runs, minus the version check) and points the app at the agent with
+`EVE_BASE_URL`, which is eve's documented way of using an agent you started
+yourself. With a Node 24 installed, the launcher uses it instead and
+`eve/next` starts the agent as usual. Either way the browser sees one origin
+and one server to stop.
+
 The SQLite file is the only shared state. `node:sqlite`'s `DatabaseSync` runs
 in WAL mode, so the Next.js process can read a run's status while the agent
 process is still writing it.

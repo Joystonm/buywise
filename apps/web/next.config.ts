@@ -5,6 +5,15 @@ import { withEve } from "eve/next";
 
 const nextConfig: NextConfig = {
   reactStrictMode: true,
+  // Next 16 runs a background "dev validation" worker pool under Turbopack
+  // (`experimental.devValidationWorker`, on by default). It validates server
+  // components in a child process, and on this machine those children die
+  // while a dynamic route renders — which surfaces as "Jest worker encountered
+  // 2 child process exceptions, exceeding retry limit" and takes every
+  // dynamic route down with it. Turning the pool off falls back to Next's
+  // in-process validation path. This is a dev-only setting: it has no
+  // effect on `next build` or on the production server.
+  experimental: { devValidationWorker: false },
 };
 
 // The agent project lives at the repository root, two levels above this app.

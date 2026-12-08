@@ -242,10 +242,15 @@ rather than extract — run on the **reasoning** model. The other four run on th
 
 ### Requirements
 
-- **Node.js 22.13 or newer** — `node:sqlite` is used for storage and needs
-  22.13+ to be available without a flag. Verified running on 22.16.0. The
-  production build (`npm run build`) needs **Node 24+**, because eve's own CLI
-  refuses to run below it; development mode does not.
+- **Node.js 22.13 or newer** — the app's own code needs 22.13+ (`node:sqlite`
+  without a flag). Verified running on 22.16.0.
+  eve 1.10's CLI declares `engines.node: ">=24"` and refuses to start below it.
+  `npm run dev` does not depend on that CLI: `scripts/dev.mjs` starts the
+  agent through eve's own entry point and points the app at it, so the app
+  runs on 22.13+ as well. If a Node 24+ *is* installed, the launcher uses it
+  and eve/next starts the agent the usual way.
+  The **production build** (`npm run build`) does run eve's CLI, so it needs
+  Node 24+.
 - An **AIsa** API key — <https://aisa.one>
 - A **MiniMax** API key — <https://platform.minimax.io>
 
@@ -289,6 +294,14 @@ npm run dev
 `/eve/v1/*` to it. Open <http://localhost:3000>, paste a product link, and
 press **Research**.
 
+The command runs through `scripts/dev.mjs`, which starts the agent and the
+app together and stops both when either one ends — so there is one server,
+not two, and no stray process left behind.
+
+To spend no AIsa credit while you look around, set `AISA_ENABLED=false` in
+`.env.local` and restart: the research API then refuses to start a run and
+says so, nothing is fetched, and nothing is charged.
+
 ### Run it as a production build
 
 ```bash
@@ -296,10 +309,11 @@ npm run build     # eve build && next build
 npm start         # serves the build, agent included
 ```
 
-The production path needs **Node.js 24 or newer**, because it runs eve's own
-CLI to build the agent (`eve build` writes `.output/server/index.mjs`, which
-`next start` then serves). Development mode runs on Node 22.13+ and needs no
-eve CLI at all — `eve/next` starts the agent in-process.
+The production path needs **Node.js 24 or newer**: eve's own CLI builds the
+agent (`eve build` writes `.output/server/index.mjs`, which `next start` then
+serves), and eve 1.10 declares `engines.node: ">=24"`. The development path
+does not — `npm run dev` starts the agent without that CLI, so it runs on
+Node 22.13+.
 
 ---
 
@@ -312,6 +326,7 @@ fail loudly when missing.
 | --- | --- | --- | --- |
 | `AISA_API_KEY` | **yes** | — | Bearer token for AIsa's REST API. Server-side only. |
 | `AISA_BASE_URL` | no | `https://api.aisa.one` | AIsa's REST base URL. |
+| `AISA_ENABLED` | no | `true` | Set to `false` to switch off every AIsa call: the research API refuses to start a run, nothing is fetched and nothing is charged. |
 | `MINIMAX_API_KEY` | **yes** | — | Bearer token for MiniMax's OpenAI-compatible API. Server-side only. |
 | `MINIMAX_BASE_URL` | no | `https://api.minimax.io/v1` | MiniMax's base URL. |
 | `MINIMAX_REASONING_MODEL` | no | `MiniMax-M4` | The model the Reality Checker and Decision Agent use. Set to `MiniMax-M3` for the previous generation. |
