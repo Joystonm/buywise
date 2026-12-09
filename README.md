@@ -298,75 +298,6 @@ The command runs through `scripts/dev.mjs`, which starts the agent and the
 app together and stops both when either one ends — so there is one server,
 not two, and no stray process left behind.
 
-To spend no AIsa credit while you look around, set `AISA_ENABLED=false` in
-`.env.local` and restart: the research API then refuses to start a run and
-says so, nothing is fetched, and nothing is charged.
-
-### Run it as a production build
-
-```bash
-npm run build     # eve build && next build
-npm start         # serves the build, agent included
-```
-
-The production path needs **Node.js 24 or newer**: eve's own CLI builds the
-agent (`eve build` writes `.output/server/index.mjs`, which `next start` then
-serves), and eve 1.10 declares `engines.node: ">=24"`. The development path
-does not — `npm run dev` starts the agent without that CLI, so it runs on
-Node 22.13+.
-
----
-
-## Environment variables
-
-Every variable is optional except the two keys, which have no default and
-fail loudly when missing.
-
-| Variable | Required | Default | What it does |
-| --- | --- | --- | --- |
-| `AISA_API_KEY` | **yes** | — | Bearer token for AIsa's REST API. Server-side only. |
-| `AISA_BASE_URL` | no | `https://api.aisa.one` | AIsa's REST base URL. |
-| `AISA_ENABLED` | no | `true` | Set to `false` to switch off every AIsa call: the research API refuses to start a run, nothing is fetched and nothing is charged. |
-| `MINIMAX_API_KEY` | **yes** | — | Bearer token for MiniMax's OpenAI-compatible API. Server-side only. |
-| `MINIMAX_BASE_URL` | no | `https://api.minimax.io/v1` | MiniMax's base URL. |
-| `MINIMAX_REASONING_MODEL` | no | `MiniMax-M4` | The model the Reality Checker and Decision Agent use. Set to `MiniMax-M3` for the previous generation. |
-| `MINIMAX_FAST_MODEL` | no | `MiniMax-M3.1-Flash` | The model the extraction agents use. |
-| `DATABASE_PATH` | no | `./data/buywise.db` | The SQLite file, relative to the repository root. |
-| `AISA_MAX_PRICE_PER_REQUEST_USD` | no | `0.25` | Cap sent to AIsa as `X-AISA-Max-Price-USD` on each request. |
-| `AISA_MAX_PRICE_PER_RUN_USD` | no | `1.50` | Cap across one research run. |
-| `AISA_MAX_DAILY_USD` | no | `5.00` | Cap across one UTC day. |
-| `RESEARCH_RUN_BUDGET_MS` | no | `165000` | Wall-clock budget for one whole research run. The run starts when the link is submitted, so this covers the model's first turn too. |
-| `RESEARCH_IDENTIFY_BUDGET_MS` | no | `20000` | Lookup window for the identifying phase. Reading the product page is the slowest lookup of the run. |
-| `RESEARCH_PARALLEL_BUDGET_MS` | no | `20000` | Lookup window for the four parallel research agents. They run at the same time, so they share it. |
-| `RESEARCH_DECIDE_BUDGET_MS` | no | `35000` | How long the Decision Agent may take to write its answer. The Decision Agent makes no paid lookups, so this is pure model time. |
-| `RESEARCH_ANSWER_MS` | no | `25000` | How long a research agent may take to write its answer, after its lookup window closes. |
-| `RESEARCH_DECIDE_RESERVE_MS` | no | `40000` | The share of the run kept back for the decision, so a slow research phase still leaves time for a recommendation. |
-| `RESEARCH_MAX_CALLS_PER_RUN` | no | `20` | Paid AIsa lookups one whole run may make. |
-| `RESEARCH_MAX_CALLS_PER_AGENT` | no | `5` | Paid AIsa lookups one agent may make. No single agent can spend the run's whole allowance. |
-| `AISA_CALL_TIMEOUT_MS` | no | `40000` | Timeout on one AIsa request. A request still running when the run's remaining time is shorter is cut short. |
-| `RATE_LIMIT_PER_MINUTE` | no | `20` | Research runs one caller may start per minute. |
-| `MAX_URL_LENGTH` | no | `2000` | The longest product link accepted. |
-
-Both the Next.js server and the eve agent read the same `.env.local` from the
-repository root. A value already present in the real environment always wins
-over the file.
-
----
-
-## Running it
-
-```bash
-npm run dev          # Next.js + the eve agent service
-npm run build        # production build (Node 24+ — it runs eve's CLI)
-npm start            # serve the production build
-npm test             # the test suite
-npm run typecheck    # all three TypeScript projects
-```
-
-`npm test` compiles the test build with `tsc` and runs it under Node's
-built-in test runner. It needs no API key, no network and no running agent.
-
----
 
 ## Tests
 
@@ -488,41 +419,6 @@ curl -X POST http://localhost:3000/eve/v1/research/runs \
 
 ---
 
-## Cost and rate controls
-
-The spec asked for sensible token usage, not a demonstration of multi-agent
-fan-out. Three things keep the cost down:
-
-1. **The Product Detective's result is reused.** The four research agents are
-   handed the identity block; they do not each identify the product again.
-2. **Independent work runs in parallel**, so a run's wall-clock time is the
-   slowest agent, not the sum of all six.
-3. **The fast model does the extraction.** Only the Reality Checker and the
-   Decision Agent — the two that have to adjudicate — run on the reasoning
-   model.
-
-Every agent runs at a **low reasoning effort**, and that is a measured
-decision rather than a default. MiniMax's default effort spends the whole
-token budget thinking: on the Decision Agent's own prompt it took **111
-seconds** and returned a truncated report, because the reasoning used up the
-budget before a word of the answer was written. The same prompt at a low
-effort took **23 seconds** and returned the whole report. `scripts/minimax-latency.mjs`
-measures this against the live API.
-
-On top of that, every AIsa call is bounded three ways:
-
-- a per-request cap, sent to AIsa as `X-AISA-Max-Price-USD`;
-- a per-run cap and a per-UTC-day cap, enforced locally;
-- an `Idempotency-Key` on every call, so a retry cannot double-charge.
-
-A run that keeps searching cannot drain the day's budget on its own. Every
-call's cost is recorded in the `aisa_calls` table and attributed to its run,
-and the run's total cost is shown in the interface.
-
-AIsa reports its spend in **credits**, not in dollars, so the interface shows
-the honest number: how many paid lookups the run made, and how many credits
-they cost. The dollar caps above are still sent to AIsa on every request.
-
 ### The research budget
 
 A run is also bounded in **time** and in **lookups**, so it always finishes
@@ -559,74 +455,17 @@ and it is true.
 
 ---
 
-## Security
-
-- **No secret ever reaches the browser.** AIsa and MiniMax are called only
-  from the server-side agent process.
-- **`.env.example` contains placeholders only**, and `.env.local` is
-  git-ignored.
-- **Every URL is validated before it is forwarded** — SSRF guard covering
-  loopback, private, link-local, CGNAT and multicast ranges, IPv6 equivalents,
-  cloud metadata hosts, internal suffixes, non-`http(s)` schemes, embedded
-  credentials and non-standard ports.
-- **The web API is rate-limited** per caller, and caps concurrent research runs.
-- **All upstream calls have a timeout** (40s, and shorter still when the
-  research run is close to its deadline) and bounded retries (429 and 5xx
-  only — a budget limit is never retried, and neither is a request that ran
-  out of time).
-- **Logs contain no user data.** A submitted URL is a product link, and only
-  the product link and the run's own identifiers are recorded.
-
----
-
 ## Screenshots
 
 | | |
 | --- | --- |
-| ![Landing](docs/screenshots/landing.png) | ![History](docs/screenshots/history.png) |
+| ![Landing](docs/screenshots/landing.png) | <img width="1917" height="965" alt="image" src="https://github.com/user-attachments/assets/e7dfa679-104c-4d17-b906-6626291b2583" />
+ |
 | The landing page — the product URL input is the only thing on it. | Research history, with the verdict, cost and source count of every past run. |
 
 *Screenshots of the research workspace and the report are not included yet,
 because they have to come from a completed run and there has not been one.
 See [What is not done yet](#what-is-not-done-yet).*
-
----
-
-## Demo video script
-
-The full script is in [`docs/demo-script.md`](docs/demo-script.md). In short,
-it is 90 seconds:
-
-1. **0:00–0:10** — the landing page, one input, one button.
-2. **0:10–0:20** — paste a product link and press **Research**.
-3. **0:20–0:50** — the workspace, showing the six agents starting, the pages
-   they read and the searches they run, in real time.
-4. **0:50–1:15** — the report: price comparison with verified and estimated
-   prices marked apart, recurring review themes with their frequency, the claim
-   check, the alternatives, and the verdict.
-5. **1:15–1:30** — scroll to the sources, and open one to show the receipt.
-
----
-
-## What is not done yet
-
-Stated plainly, because a demo that hides its gaps is not worth much.
-
-- **The full research path has not been run end to end.** It needs
-  `AISA_API_KEY` and `MINIMAX_API_KEY` in `.env.local`. Every individual
-  component has been exercised — the AIsa endpoints were called live and their
-  real responses are the test fixtures; the MiniMax credential path was
-  exercised and shown to fail correctly when the key is absent, with the run
-  marked `failed` and the reason recorded, and no report written — but the
-  assembled pipeline has not yet produced a report from a real product link.
-- **The screenshots of the research workspace and the report** are therefore
-  not yet captured from a completed run. They are the first thing to add once
-  the keys are in place.
-- **Multi-region pricing is not modelled.** Prices are compared in the
-  currency the retailer shows; there is no currency conversion.
-- **eBay's own search endpoint is used for marketplace listings** rather than
-  eBay's Browse API, because that is what AIsa documents. This means eBay
-  results carry the same match-confidence caveat as any other marketplace hit.
 
 ---
 
