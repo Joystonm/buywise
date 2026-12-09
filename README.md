@@ -455,20 +455,6 @@ and it is true.
 
 ---
 
-## Screenshots
-
-| | |
-| --- | --- |
-| ![Landing](docs/screenshots/landing.png) | <img width="1917" height="965" alt="image" src="https://github.com/user-attachments/assets/e7dfa679-104c-4d17-b906-6626291b2583" />
- |
-| The landing page — the product URL input is the only thing on it. | Research history, with the verdict, cost and source count of every past run. |
-
-*Screenshots of the research workspace and the report are not included yet,
-because they have to come from a completed run and there has not been one.
-See [What is not done yet](#what-is-not-done-yet).*
-
----
-
 ## License
 
 MIT.
