@@ -20,27 +20,6 @@ Built for the [eve Builder Challenge](https://eve.dev/challenge) on
 
 ---
 
-## Table of contents
-
-- [What it does](#what-it-does)
-- [The honesty mechanism](#the-honesty-mechanism)
-- [Architecture](#architecture)
-- [The six agents](#the-six-agents)
-- [Getting started](#getting-started)
-- [Environment variables](#environment-variables)
-- [Running it](#running-it)
-- [Tests](#tests)
-- [Project layout](#project-layout)
-- [API](#api)
-- [Cost and rate controls](#cost-and-rate-controls)
-- [Security](#security)
-- [Screenshots](#screenshots)
-- [Demo video script](#demo-video-script)
-- [What is not done yet](#what-is-not-done-yet)
-- [License](#license)
-
----
-
 ## What it does
 
 Give BuyWise a link to a product you are considering. It answers six
