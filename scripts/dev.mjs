@@ -11,6 +11,14 @@
  * If a Node 24+ *is* installed, that path is used instead: the app runs
  * entirely under it and eve/next starts the agent as usual.
  *
+ * On Windows the app is built by webpack rather than Turbopack. Turbopack
+ * runs parts of the dev server in child processes, and on Windows those
+ * children die at load time ("STATUS_DLL_INIT_FAILED"), which surfaces as
+ * "Jest worker encountered 2 child process exceptions, exceeding retry
+ * limit" and takes every dynamic route down with it (vercel/next.js#96412).
+ * webpack has no such child process, and the app is the same either way.
+ * `BUYWISE_NEXT_DEV=turbopack` forces Turbopack, `=webpack` forces webpack.
+ *
  * Both processes are ours, so both are shut down together.
  */
 
@@ -153,6 +161,23 @@ async function startAgent() {
 
 const node24 = findNode24();
 
+/**
+ * Which bundler the dev server should use.
+ *
+ * Turbopack is Next's default and is used everywhere except on Windows,
+ * where its child processes die at load time (see the note at the top of
+ * this file).
+ */
+function bundler() {
+  const asked = (process.env.BUYWISE_NEXT_DEV ?? "").toLowerCase();
+  if (asked === "webpack") return "webpack";
+  if (asked === "turbopack") return "turbopack";
+  return process.platform === "win32" ? "webpack" : "turbopack";
+}
+
+const useWebpack = bundler() === "webpack";
+const devArgs = [NEXT_BIN, "dev", "apps/web", ...(useWebpack ? ["--webpack"] : [])];
+
 let agent = null;
 let app = null;
 
@@ -160,7 +185,7 @@ if (node24) {
   // A Node 24+ is installed: run everything under it and let eve/next start
   // the agent the usual way.
   console.log(`[buywise] running under Node v${node24.major} (${node24.binary})`);
-  app = start(node24.binary, [NEXT_BIN, "dev", "apps/web"]);
+  app = start(node24.binary, devArgs);
 } else {
   // No Node 24+: start the agent here, and point the app at it.
   console.log(`[buywise] no Node 24 found (this machine runs ${process.version}); starting the agent directly`);
@@ -169,10 +194,12 @@ if (node24) {
   console.log(`[buywise] agent ${started ? "ready" : "already running"} at ${url}`);
   // An agent that was already running is not ours to stop.
   agent.ours = started;
-  app = start(process.execPath, [NEXT_BIN, "dev", "apps/web"], {
+  app = start(process.execPath, devArgs, {
     env: { EVE_BASE_URL: url },
   });
 }
+
+console.log(`[buywise] app building with ${useWebpack ? "webpack" : "Turbopack"}`);
 
 /* -------------------------------------------------------------------------- */
 /* One lifetime for both                                                       */
